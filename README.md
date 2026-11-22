@@ -1,6 +1,6 @@
 # GAIA (Green AI Assistant)
 
-GAIA is a context-disciplined, local-first agent gateway built on [GreenPi](https://github.com/ColbyBrown/GreenPi)—a specialized fork of [pi](https://github.com/earendil-works/pi) optimized for high-performance, eco-friendly local LLM inference.
+GAIA is a context-disciplined, local-first agent gateway built on [Tau](https://github.com/colbymbrown/tau)—a Python fork of the [Pi](https://github.com/earendil-works/pi)-style minimalist coding-agent harness, optimized for high-performance, eco-friendly local LLM inference.
 
 While most agents are designed for massive cloud-based context windows, GAIA is engineered for the reality of local models: **frugality is a feature, not a limitation.**
 
@@ -199,7 +199,7 @@ git clone https://github.com/eco-syntax/GAIA.git ~/GAIA
 cd ~/GAIA
 ./install.sh
 ```
-*Note: `install.sh` installs a fork of `pi` ("GreenPi") to manage local dependencies. It does **not** install a model server by default: if it detects LM Studio, Ollama, or llama.cpp already running, GAIA uses that. If the machine has nothing else, it *offers* to install a llama.cpp router plus the CPU-friendly [Qwen3.5-9B](https://huggingface.co/unsloth/Qwen3.5-9B-GGUF) model (~5.7 GB, runs without a GPU) — accepting is one keystroke, declining leaves the model unset so you can pick any provider later with `/model`. Set `GAIA_NO_LOCAL=1` to skip the offer entirely (non-interactive installs).*
+*Note: `install.sh` installs the [Tau](https://github.com/colbymbrown/tau) fork (a Python package, `tau-ai`) to manage local dependencies. It does **not** install a model server by default: if it detects LM Studio, Ollama, or llama.cpp already running, GAIA uses that. If the machine has nothing else, it *offers* to install a llama.cpp router plus the CPU-friendly [Qwen3.5-9B](https://huggingface.co/unsloth/Qwen3.5-9B-GGUF) model (~5.7 GB, runs without a GPU) — accepting is one keystroke, declining leaves the model unset so you can pick any provider later with `/model`. Set `GAIA_NO_LOCAL=1` to skip the offer entirely (non-interactive installs).*
 
 ### macOS
 Use the **Docker installation** described above. The `install.sh` script requires `systemd`, which is not native to macOS.
@@ -208,7 +208,9 @@ Use the **Docker installation** described above. The `install.sh` script require
 
 ## 📖 Technical Architecture
 
-GAIA is built on the **GreenPi** engine, which provides:
-- **Context-Aware Tooling**: Custom implementations of `read`, `edit`, and `write` that prevent prompt injection and ensure file access remains within the sandbox.
+GAIA is built on the **Tau** engine, which provides:
+- **Context-Aware Tooling**: GAIA's `read`, `edit`, and `write` handling keeps file access inside the sandbox and treats every tool result as untrusted data.
 - **Frugal Web Tools**: `fetchpage` caps results to prevent context flooding and saves full text to disk.
 - **Memory Staging**: Memory updates from untrusted sources (web, command output) are staged for user approval via `/memory-approve`.
+
+GAIA's Python package lives in `gaia/`; the gateway drives one Tau `CodingSession` per chat, with GAIA's own tool set (web, memory, gated bash, schedules, attachments, plan writing).

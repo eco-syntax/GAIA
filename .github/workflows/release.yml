@@ -1,9 +1,9 @@
 name: release
 
 # Publishes the gateway container image to GHCR on every version tag, so users
-# install with `docker compose up` — no Node, no WSL, no GreenPi build.
-# The image is built from this repo plus the GreenPi fork (built from source
-# in CI; set GREENPI_REF to pin a specific GreenPi commit/tag).
+# install with `docker compose up` — no Python, no toolchain, no Tau checkout.
+# The image is built from this repo plus the Tau fork (cloned in CI; set
+# TAU_REF to pin a specific Tau commit/tag).
 
 on:
   push:
@@ -15,8 +15,8 @@ permissions:
   packages: write
 
 env:
-  GREENPI_REPO: ColbyBrown/GreenPi
-  GREENPI_REF: main
+  TAU_REPO: colbymbrown/tau
+  TAU_REF: main
 
 jobs:
   image:
@@ -26,23 +26,12 @@ jobs:
 
       - uses: actions/checkout@v4
         with:
-          repository: ${{ env.GREENPI_REPO }}
-          ref: ${{ env.GREENPI_REF }}
-          path: GreenPi
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      - name: Build GreenPi tarballs
-        run: |
-          cd GreenPi
-          npm ci --no-fund --no-audit
-          node scripts/local-release.mjs --out "$HOME/.greenpi" --force \
-            --skip-check --skip-test --skip-install --skip-bun-install
+          repository: ${{ env.TAU_REPO }}
+          ref: ${{ env.TAU_REF }}
+          path: tau
 
       - name: Stage docker build context
-        run: GREENPI_TARBALLS="$HOME/.greenpi/tarballs" STAGE_ONLY=1 ./docker/build.sh
+        run: TAU_SRC="$GITHUB_WORKSPACE/tau" STAGE_ONLY=1 ./docker/build.sh
 
       - uses: docker/setup-qemu-action@v3
 

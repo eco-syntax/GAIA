@@ -1,21 +1,20 @@
-# gaia-gateway (GAIA) container image.
+# gaia-gateway (GAIA) container image — Tau fork edition.
 #
 # Build via docker/build.sh — it stages this directory with the GAIA source and
-# the GreenPi dependency tarballs (npm registries are never contacted for the
-# fork's packages), then runs docker build.
+# the Tau checkout (context/gaia and context/tau), matching the "../tau" path
+# pyproject.toml declares, then runs docker build.
 #
 # Containment model (docs/security-plan.md): the container IS the sandbox.
 # The agent sees the container filesystem plus exactly two mounts:
-#   /workspace            — the host's ./workspace folder (read-write): the file
-#                           passage to and from the agent
-#   /home/node/.gaia— the host's ./data folder (read-write): memory,
-#                           session logs, schedules — what survives a reset
+#   /workspace        — the host's ./workspace folder (read-write): the file
+#                       passage to and from the agent
+#   /home/gaia/.gaia  — the host's ./data folder (read-write): memory, session
+#                       logs, schedules — what survives a reset
 # Secrets enter as environment variables (env_file: .env), never as files.
 #
 # Voice is baked in (piper TTS + whisper.cpp STT + models, the same pinned,
-# checksummed downloads install.sh uses) — Linux binaries work in the Linux
-# container on any host OS, which is what makes voice easy on Windows/Mac.
-FROM node:22-slim
+# checksummed downloads install.sh uses).
+FROM python:3.12-slim
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ffmpeg curl ca-certificates \
@@ -25,9 +24,7 @@ RUN apt-get update \
 ARG TARGETARCH
 ARG PIPER_VOICE_COMMIT=1162a9173d0ce503555aed757976b7a9912eae4c
 ARG WHISPER_MODEL_COMMIT=5359861c739e955e79d9a303bcbc70fb988958b1
-# checksums pin the exact release assets (mirrors install.sh)
 RUN set -eu; \
-    # buildx sets TARGETARCH automatically; legacy docker builds default to amd64
     : "${TARGETARCH:=amd64}"; \
     case "$TARGETARCH" in \
       amd64) piper_tgz=piper_linux_x86_64.tar.gz;  piper_sha=a50cb45f355b7af1f6d758c1b360717877ba0a398cc8cbe6d2a7a3a26e225992; wb=whisper-bin-ubuntu-x64.tar.gz;    whisper_sha=53e7fd8b5764edad916b8848dd0af6abb1ff1d3b86c899e79c78652412536c32 ;; \
@@ -57,22 +54,26 @@ RUN set -eu; \
     echo "a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002  /opt/voice/ggml-base.en.bin" | sha256sum -c - >/dev/null; \
     rm -rf "$tmp"
 
-# The image ships a `node` user at uid 1000 — keep it so bind-mounted folders
-# from a typical Linux host (uid 1000) are writable without chown gymnastics.
-# Other host uids: set `user: "<uid>:<gid>"` in docker-compose.override.yml.
+# uv fetches and manages the Python environment.
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
+
+# Stage the Tau checkout beside GAIA so pyproject's "../tau" source resolves.
+COPY tau /tau
+COPY gaia /app
 WORKDIR /app
-COPY package.json ./
-COPY greenpi/ ./greenpi/
-RUN npm install --no-fund --no-audit && npm cache clean --force
-COPY . .
+RUN uv sync --no-dev && uv cache clean
 
 ENV GAIA_SANDBOX=docker \
     GAIA_WORKSPACE=/workspace \
     GAIA_PIPER_VOICE=/opt/voice/en_US-lessac-medium.onnx \
     GAIA_WHISPER_MODEL=/opt/voice/ggml-base.en.bin \
-    HOME=/home/node
-RUN mkdir -p /workspace /home/node/.gaia && chown -R node:node /workspace /home/node /app
-USER node
-VOLUME /workspace /home/node/.gaia
+    HOME=/home/gaia \
+    PATH=/app/.venv/bin:$PATH
 
-CMD ["node_modules/.bin/tsx", "src/index.ts"]
+RUN useradd --create-home --shell /bin/bash gaia \
+    && mkdir -p /workspace /home/gaia/.gaia \
+    && chown -R gaia:gaia /workspace /home/gaia /app /tau
+USER gaia
+VOLUME /workspace /home/gaia/.gaia
+
+CMD ["/app/.venv/bin/python", "-m", "gaia"]

@@ -5,7 +5,7 @@
 #   docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d
 services:
   gateway:
-    image: pi-gateway:local
+    image: gaia:local
     build:
       context: docker/context
       dockerfile: Dockerfile

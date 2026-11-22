@@ -1,6 +1,17 @@
-node_modules/
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Runtime state and local files
 workspace/
 data/
 models/
 .env
+
+# Staged docker build context + a local Tau checkout used for development
 docker/context/
+tau/

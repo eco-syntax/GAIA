@@ -1,0 +1,48 @@
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[project]
+name = "gaia-gateway"
+version = "0.1.0"
+description = "GAIA: a context-disciplined, local-first chat agent gateway built on the Tau fork."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "tau-ai",
+    "httpx[socks]>=0.27",
+    "websockets>=12",
+]
+
+[project.scripts]
+gaia-gateway = "gaia.__main__:main"
+
+[tool.uv.sources]
+# GAIA runs on the colbymbrown/tau fork. A local checkout is the development
+# default; install.sh / docker/build.sh stage the fork next to this repo.
+tau-ai = { path = "../tau", editable = true }
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+    "pytest-asyncio>=0.24",
+    "mypy>=1.10",
+    "ruff>=0.5",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["gaia"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+src = ["gaia", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["E501", "SIM105"]  # long tool descriptions; explicit try/except/pass
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"

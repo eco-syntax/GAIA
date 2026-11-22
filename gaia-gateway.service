@@ -3,16 +3,16 @@ Description=gaia-gateway (GAIA chat gateway)
 After=network-online.target
 
 [Service]
-WorkingDirectory=%h/GAIA
-# @NODE_BIN@ is replaced with the node bin dir by install.sh
-Environment=PATH=@NODE_BIN@:@BIN_DIR@:/usr/local/bin:/usr/bin:/bin
-ExecStart=%h/GAIA/node_modules/.bin/tsx src/index.ts
+WorkingDirectory=@GAIA_DIR@
+# @BIN_DIR@ is replaced by install.sh; the venv python runs the gateway.
+Environment=PATH=@BIN_DIR@:/usr/local/bin:/usr/bin:/bin
+ExecStart=@GAIA_DIR@/.venv/bin/python -m gaia
 Restart=on-failure
 RestartSec=3
 
-# OS-level containment: even a successful prompt injection can't write
-# outside state/workspace, escalate, or touch system paths (docs/security-plan.md).
-# The filesystem sandbox is built by bwrap (src/sandbox.ts): --ro-bind / plus
+# OS-level containment: even a successful prompt injection can't write outside
+# state/workspace, escalate, or touch system paths (docs/security-plan.md).
+# The filesystem sandbox is built by bwrap (gaia/sandbox.py): --ro-bind / plus
 # --tmpfs /home,/tmp means nothing outside state/workspace is writable anyway.
 # systemd's own mount-namespace hardening (ProtectSystem/ProtectHome/PrivateTmp)
 # is deliberately NOT set: on Ubuntu's AppArmor user-namespace restriction,

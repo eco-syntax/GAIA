@@ -1,38 +1,35 @@
 #!/usr/bin/env bash
-# install.sh — build & install GreenPi (fork of pi) as `greenpi`, and wire GAIA to it.
+# install.sh — install the Tau fork, wire GAIA to it, and start the gateway.
 #
-# - Never touches an existing `pi` install (isolated dir under ~/.greenpi, separate ~/.greenpi config).
-# - Idempotent: re-run to update both GreenPi and GAIA.
-# - OFFERS (does not install by default) a llama.cpp router + a default model for hosts with
-#   nothing else to point at; accepting is a prompt in step 6, skippable with GAIA_NO_LOCAL=1.
+# - GAIA runs on the colbymbrown/tau fork (the Python Pi-style harness), installed
+#   as a local checkout beside this repo so uv can consume it via [tool.uv.sources].
+# - Idempotent: re-run to update both Tau and GAIA.
+# - OFFERS (does not install by default) a llama.cpp router + a default model for
+#   hosts with nothing else to point at; skippable with GAIA_NO_LOCAL=1.
 # - Uninstall: systemctl --user disable --now gaia-gateway llama-server
 #   rm ~/.config/systemd/user/{gaia-gateway,llama-server}.service
-#   rm -rf ~/.greenpi ~/GreenPi && rm ~/.local/bin/greenpi
-#   (revert GAIA: git checkout package.json package-lock.json && npm install)
+#   rm -rf ~/.gaia ~/tau && rm ~/.local/bin/{piper,whisper-cli}
 #
 # Usage: ./install.sh
-# Env overrides: GREENPI_REPO GREENPI_SRC (~/GreenPi) GREENPI_HOME (~/.greenpi) GAIA_DIR (~/GAIA) BIN_DIR (~/.local/bin)
+# Env overrides: TAU_REPO TAU_SRC GAIA_DIR BIN_DIR
 set -euo pipefail
 
 LLAMA_VERSION=b10823 # pinned llama.cpp release; bump to update the bundled server
-# whisper.cpp prebuilt bins now ship only on nightly tags (the v1.9.x "latest" releases attach no
-# binaries); b5130 is the pinned tag — never use releases/latest, it is a moving target
+# whisper.cpp prebuilt bins ship only on nightly tags; b5130 is the pinned tag.
 WHISPER_VERSION=b5130
-# HuggingFace model files are pinned to a specific commit (never `resolve/main`, a moving target)
-# so installs are reproducible and the bytes are stable; the checksums below verify them like
-# every other pinned asset. Bump the commit AND the corresponding checksum together.
+# HuggingFace model files are pinned to a specific commit so installs are
+# reproducible; bump the commit AND the corresponding checksum together.
 PIPER_VOICES_COMMIT=1162a9173d0ce503555aed757976b7a9912eae4c
 WHISPER_MODEL_COMMIT=5359861c739e955e79d9a303bcbc70fb988958b1
-GREENPI_REPO="${GREENPI_REPO:-https://github.com/eco-syntax/GreenPi}"
-GREENPI_SRC="${GREENPI_SRC:-$HOME/GreenPi}"
-GREENPI_HOME="${GREENPI_HOME:-$HOME/.greenpi}"
+TAU_REPO="${TAU_REPO:-https://github.com/colbymbrown/tau}"
 GAIA_DIR="${GAIA_DIR:-$HOME/GAIA}"
+# pyproject.toml declares tau-ai via [tool.uv.sources] path = "../tau"; keep the
+# checkout at that sibling location unless the caller knows what they are doing.
+TAU_SRC="${TAU_SRC:-$(cd "$GAIA_DIR/.." && pwd)/tau}"
 BIN_DIR="${BIN_DIR:-$HOME/.local/bin}"
 
-# SHA-256 of every pinned release asset, computed from the official GitHub release artifacts.
-# Upstream publishes no SHA256SUMS files, so the hashes are pinned here: if a release asset ever
-# changes (or a tag is moved), the install fails instead of extracting/executing unknown code.
-# (case-based lookups, not declare -A — macOS ships bash 3.2)
+# SHA-256 of every pinned release asset (case-based lookups, not declare -A —
+# macOS ships bash 3.2). A moved/changed asset fails the install.
 llama_sha() {
 	case "$1" in
 		llama-b10823-bin-ubuntu-x64.tar.gz) echo 60bded941b372d33af43fcb2725645f3e683d8a1101e745cff00e5c3b05e58f4 ;;
@@ -57,7 +54,6 @@ whisper_sha() {
 		whisper-bin-ubuntu-arm64.tar.gz) echo 93532a0e3777f26f041ffa358ee77dd88b1a33a86847c1990745327ff335a5d6 ;;
 	esac
 }
-# SHA-256 of the pinned HuggingFace model files (see PIPER_VOICES_COMMIT / WHISPER_MODEL_COMMIT).
 voice_model_sha() {
 	case "$1" in
 		en_US-lessac-medium.onnx) echo 5efe09e69902187827af646e1a6e9d269dee769f9877d17b16b1b46eeaaf019f ;;
@@ -70,7 +66,6 @@ whisper_model_sha() {
 	esac
 }
 
-# verify_sha256 <file> <expected-hash> <label> — abort install on any mismatch
 verify_sha256() {
 	local file=$1 want=$2 label=$3 got
 	[ -n "$want" ] || { echo "no pinned checksum for $label — refusing to install" >&2; exit 1; }
@@ -87,105 +82,38 @@ verify_sha256() {
 
 need() { command -v "$1" >/dev/null || { echo "missing dependency: $1" >&2; exit 1; }; }
 
-# print JSON mapping "@scope/name" → "file:<path>.tgz" for every tarball in $1/tarballs
-tarball_deps() {
-	node - "$1" <<'EOF'
-const fs = require("fs");
-const dir = `${process.argv[2]}/tarballs`;
-const deps = {};
-for (const f of fs.readdirSync(dir).filter((f) => f.endsWith(".tgz"))) {
-	// tarball filenames vary across npm versions ("@scope+name-x.tgz" vs "scope-name-x.tgz") —
-	// read the real package name from inside instead of parsing the filename
-	const name = JSON.parse(require("child_process").execSync(`tar -xzOf ${dir}/${f} package/package.json`, { encoding: "utf8" })).name;
-	deps[name] = `file:${dir}/${f}`;
-}
-console.log(JSON.stringify(deps));
-EOF
-}
 need git
-need npm
-node_major=$(node -p 'process.versions.node.split(".")[0]')
-[ "$node_major" -ge 22 ] || { echo "need node >= 22 (GAIA requires it), have $(node --version)" >&2; exit 1; }
+need curl
+[ -d "$GAIA_DIR" ] || { echo "GAIA not found at $GAIA_DIR (set GAIA_DIR)" >&2; exit 1; }
 
-echo "==> 1/10 clone or update $GREENPI_SRC"
-if [ -d "$GREENPI_SRC/.git" ]; then
-	# our package.json brand patch is tracked-file dirt; stash it around the pull
-	git -C "$GREENPI_SRC" stash -q 2>/dev/null || true
-	git -C "$GREENPI_SRC" pull --ff-only -q
-	git -C "$GREENPI_SRC" stash pop -q 2>/dev/null || true
+echo "==> 1/9 install uv (Python 3.12+ toolchain)"
+if ! command -v uv >/dev/null; then
+	curl -LsSf https://astral.sh/uv/install.sh | sh
+	export PATH="$HOME/.local/bin:$PATH"
+fi
+need uv
+
+echo "==> 2/9 clone or update the Tau fork at $TAU_SRC"
+if [ -d "$TAU_SRC/.git" ]; then
+	git -C "$TAU_SRC" pull --ff-only -q
 else
-	git clone -q "$GREENPI_REPO" "$GREENPI_SRC"
+	git clone -q "$TAU_REPO" "$TAU_SRC"
 fi
 
-echo "==> 2/10 brand fork as greenpi (config dir ~/.greenpi; packed bin is greenpi — local-release's shim follows the package's bin)"
-node - "$GREENPI_SRC" <<'EOF'
-const fs = require("fs");
-const p = `${process.argv[2]}/packages/coding-agent/package.json`;
-const pkg = JSON.parse(fs.readFileSync(p, "utf8"));
-pkg.piConfig = { ...pkg.piConfig, name: "greenpi", configDir: ".greenpi" };
-fs.writeFileSync(p, JSON.stringify(pkg, null, "\t") + "\n");
-EOF
+echo "==> 3/9 sync GAIA's Python environment (installs Tau from the checkout)"
+(cd "$GAIA_DIR" && uv sync)
+GAIA_PY="$GAIA_DIR/.venv/bin/python"
+[ -x "$GAIA_PY" ] || { echo "uv sync did not create $GAIA_PY" >&2; exit 1; }
 
-echo "==> 3/10 install deps + build + pack tarballs (no bun needed)"
-cd "$GREENPI_SRC"
-npm install --no-fund --no-audit
-node scripts/local-release.mjs \
-	--out "$GREENPI_HOME" --force \
-	--skip-check --skip-test --skip-install --skip-bun-install
-# leaves tarballs in $GREENPI_HOME/tarballs/; skips the bun binary build entirely
-
-echo "==> 4/10 isolated greenpi install at $GREENPI_HOME/node"
-mkdir -p "$GREENPI_HOME/node"
-deps=$(tarball_deps "$GREENPI_HOME")
-node - "$GREENPI_HOME" "$deps" <<'EOF'
-const fs = require("fs");
-const [home, depsJson] = process.argv.slice(2);
-const deps = JSON.parse(depsJson);
-fs.writeFileSync(
-	`${home}/node/package.json`,
-	JSON.stringify({ private: true, dependencies: deps, overrides: deps }, null, "\t") + "\n",
-);
-EOF
-(cd "$GREENPI_HOME/node" && npm install --omit=dev --ignore-scripts --no-fund --no-audit)
-ln -sf "$GREENPI_HOME/node/node_modules/.bin/greenpi" "$BIN_DIR/greenpi"
-case ":$PATH:" in
-*":$BIN_DIR:"*) ;;
-*) echo "note: $BIN_DIR is not in PATH — add it to use 'greenpi'" >&2 ;;
-esac
-
-echo "==> 5/10 wire GAIA ($GAIA_DIR) to the GreenPi tarballs"
-	[ -d "$GAIA_DIR" ] || { echo "GAIA not found at $GAIA_DIR (set GAIA_DIR)" >&2; exit 1; }
-	# point the two pi deps at the fork AND override every internal @earendil-works dep with the
-	# fork's tarballs — otherwise nested deps resolve from the npm registry (upstream pi) and the
-	# local-first provider changes in packages/ai silently don't ship
-	deps=$(tarball_deps "$GREENPI_HOME")
-	node - "$GAIA_DIR" "$deps" <<'EOF'
-const fs = require("fs");
-const [gaia, depsJson] = process.argv.slice(2);
-const deps = JSON.parse(depsJson);
-const p = `${gaia}/package.json`;
-const pkg = JSON.parse(fs.readFileSync(p, "utf8"));
-for (const dep of ["@earendil-works/pi-coding-agent", "@earendil-works/pi-server"]) {
-	pkg.dependencies[dep] = deps[dep];
-}
-pkg.overrides = deps;
-fs.writeFileSync(p, JSON.stringify(pkg, null, "\t") + "\n");
-EOF
-	(cd "$GAIA_DIR" && npm install --no-fund --no-audit)
-
-echo "==> 6/10 local model server (optional — offer, not default)"
-need curl
+echo "==> 4/9 local model server (optional — offer, not default)"
 # GAIA works with any OpenAI-compatible server you already run (LM Studio, Ollama,
 # llama.cpp, vLLM) or a cloud provider. Installing a local llama.cpp router plus a
-# ~6 GB model is offered here only so a machine with nothing else has a working
-# default — say no if you have your own model endpoint and set it in step 7's config.
+# ~6 GB model is offered only so a machine with nothing else has a working default.
 LOCAL_MODEL=""
 if [ -n "${GAIA_NO_LOCAL:-}" ]; then
 	echo "GAIA_NO_LOCAL set — skipping llama.cpp router and model download"
-elif [ -x "$HOME/.greenpi/agent/llama/bin/llama-server" ]; then
-	# Already installed on a previous run: keep it, but only keep the gateway pointed
-	# at it if the router is actually healthy.
-	LLAMA_DIR=$HOME/.greenpi/agent/llama
+elif [ -x "$HOME/.gaia/agent/llama/bin/llama-server" ]; then
+	LLAMA_DIR=$HOME/.gaia/agent/llama
 	LLAMA_BIN=$LLAMA_DIR/bin/llama-server
 	echo "llama.cpp router already installed: $LLAMA_BIN"
 	if curl -s -o /dev/null -w '' --max-time 2 http://127.0.0.1:8080/health 2>/dev/null; then
@@ -193,8 +121,6 @@ elif [ -x "$HOME/.greenpi/agent/llama/bin/llama-server" ]; then
 		[ -n "$LOCAL_MODEL" ] && echo "router is up; loaded models: $LOCAL_MODEL"
 	fi
 else
-	# Detect an existing OpenAI-compatible server before offering anything: LM Studio
-	# (1234), Ollama (11434), llama.cpp (8080). If one answers, GAIA can use it as-is.
 	EXISTING=""
 	for probe in "http://127.0.0.1:1234/v1" "http://127.0.0.1:11434/v1" "http://127.0.0.1:8080/v1"; do
 		code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 2 "$probe/models" 2>/dev/null || true)
@@ -202,14 +128,13 @@ else
 	done
 	if [ -n "$EXISTING" ]; then
 		echo "found an existing model server at $EXISTING — GAIA will use it; no llama.cpp install needed"
-		echo "  (point the config at one of its models in step 7, e.g. via /model)"
+		echo "  (point the config at one of its models, or pick one in chat with /model)"
 	else
 		printf "Install a local llama.cpp router + Qwen3.5-9B model (~5.7 GB, runs on CPU, no GPU needed)? [y/N] "
 		if [ -t 0 ]; then read -r -n 1 yn; echo; else yn="n"; fi
 		case "$yn" in
 		[yY])
-			LLAMA_VERSION=b10823 # pinned llama.cpp release; bump to update the bundled server
-			LLAMA_DIR=$HOME/.greenpi/agent/llama
+			LLAMA_DIR=$HOME/.gaia/agent/llama
 			LLAMA_BIN=$LLAMA_DIR/bin/llama-server
 			case "$(uname -s)/$(uname -m)" in
 				Linux/x86_64) plat=linux; arch=x64 ;;
@@ -218,13 +143,11 @@ else
 				Darwin/x86_64) plat=darwin; arch=x64 ;;
 				*) echo "no prebuilt llama-server for $(uname -s)/$(uname -m) — install one in PATH" >&2; exit 1 ;;
 			esac
-			# vulkan build offloads GPU on any vendor; cpu build is the fallback
 			if [ "$plat" = linux ] && { command -v vulkaninfo >/dev/null || [ -d /usr/share/vulkan/icd.d ]; }; then
 				variant="vulkan-$arch"
 			else
 				variant="$arch"
 			fi
-			# gh release assets: ubuntu-* on linux, macos-* on darwin
 			asset="llama-${LLAMA_VERSION}-bin-${plat/linux/ubuntu}-${variant}.tar.gz"
 			url="https://github.com/ggml-org/llama.cpp/releases/download/${LLAMA_VERSION}/${asset}"
 			echo "downloading $url"
@@ -233,9 +156,6 @@ else
 			verify_sha256 "$tmp/a.tgz" "$(llama_sha "$asset")" "$asset"
 			mkdir -p "$tmp/x" "$LLAMA_DIR/bin"
 			tar -xzf "$tmp/a.tgz" -C "$tmp/x"
-			# ship the whole dir: llama-server needs its side-by-side libs (RUNPATH $ORIGIN);
-			# cp -a keeps the .so symlinks (libggml-base.so.0 -> ...) that find -type f drops.
-			# newer release tarballs nest everything in a top-level dir — install from beside the binary
 			bindir=$(dirname "$(find "$tmp/x" -name llama-server -type f | head -1)")
 			cp -a "$bindir/." "$LLAMA_DIR/bin/"
 			chmod -R 755 "$LLAMA_DIR/bin"
@@ -257,7 +177,6 @@ WantedBy=default.target
 EOF
 			systemctl --user daemon-reload
 			systemctl --user enable --now llama-server.service
-			# /health: 200 ready, 503 still booting — both mean the router is up
 			for i in $(seq 1 60); do
 				code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/health || true)
 				[ "$code" = 200 ] || [ "$code" = 503 ] && break
@@ -265,7 +184,6 @@ EOF
 				sleep 1
 			done
 
-			# CPU-friendly default model (Q4_K_M ≈ 5.7 GB); runs without a GPU.
 			MODEL_REPO=unsloth/Qwen3.5-9B-GGUF:Q4_K_M
 			if curl -s http://127.0.0.1:8080/models | grep -q "Qwen3.5-9B"; then
 				echo "Qwen3.5-9B already present on the router"
@@ -279,7 +197,6 @@ EOF
 				done
 			fi
 			LOCAL_MODEL=$(curl -s http://127.0.0.1:8080/models | grep -o '"id":"[^"]*Qwen3.5-9B[^"]*"' | head -1 | cut -d'"' -f4)
-			# router returns 400 "model is already running" on re-runs — don't let set -e kill the script silently
 			curl -sf -X POST http://127.0.0.1:8080/models/load -d "{\"model\":\"$LOCAL_MODEL\"}" || true
 			for i in $(seq 1 300); do
 				curl -s http://127.0.0.1:8080/models | grep -q '"loaded"' && { echo "model loaded: $LOCAL_MODEL"; break; }
@@ -288,20 +205,18 @@ EOF
 			done
 			;;
 		*)
-			echo "skipped — point GAIA at your own model server in the config (step 7) or with /model"
+			echo "skipped — point GAIA at your own model server or pick one in chat with /model"
 			;;
 		esac
 	fi
 fi
 
-echo "==> 7/10 gateway config (~/.gaia/config.json)"
+echo "==> 5/9 gateway config (~/.gaia/config.json)"
 CONFIG=$HOME/.gaia/config.json
 if [ -s "$CONFIG" ]; then
 	echo "config exists, keeping it"
 else
 	mkdir -p "$(dirname "$CONFIG")"
-	# Platform choice: Matrix by default (self-hostable, no third-party bot
-	# approval), Telegram as the alternative. config.json uses camelCase keys.
 	printf "Chat platform — Matrix (default) or Telegram? [M/t] "
 	if [ -t 0 ]; then read -r -n 1 platform; echo; else platform="m"; fi
 	PLATFORM_LINE=""
@@ -313,7 +228,6 @@ else
 			if curl -sf "https://api.telegram.org/bot$TOKEN/getMe" | grep -q '"ok":true'; then break; fi
 			echo "token invalid or Telegram unreachable — retry" >&2
 		done
-		# best-effort: peek at recent messages to suggest the user's chat id
 		DETECTED=$(curl -sf "https://api.telegram.org/bot$TOKEN/getUpdates" | grep -o '"chat":{"id":[0-9]*' | grep -o '[0-9]*' | sort -u | head -5 || true)
 		[ -n "$DETECTED" ] && echo "chats seen by this bot: $(echo "$DETECTED" | tr '\n' ' ') (message the bot first if empty)"
 		while true; do
@@ -334,15 +248,14 @@ else
 		done
 		while true; do
 			read -r -p "Bot's full user id (e.g. @gaia-bot:matrix.org): " USER_ID
-			case "$USER_ID" in @*:*@*) ;; @*:*) break;; *) echo "must look like @name:server" >&2; continue;; esac
-			break
+			case "$USER_ID" in @*:*) break;; *) echo "must look like @name:server" >&2; continue;; esac
 		done
 		while true; do
 			read -r -p "Bot's access token (Element → Settings → Help & About → Access Token, logged in as the bot): " MTOKEN
 			[ -n "$MTOKEN" ] || { echo "token required" >&2; continue; }
 			break
 		done
-		read -r -p "Room id to allow (Element → room settings → Advanced → Internal room ID, e.g. !abc:matrix.org): " ROOM_ID
+		read -r -p "Room id to allow (Element → room settings → Advanced → Internal room ID): " ROOM_ID
 		PLATFORM_LINE="
   \"matrixHomeserver\": \"$HOMESERVER\",
   \"matrixUserId\": \"$USER_ID\",
@@ -350,14 +263,10 @@ else
   \"allowedMatrixRoomIds\": [\"$ROOM_ID\"]"
 		;;
 	esac
-	# Model: the freshly-installed llama.cpp router when the user accepted step 6's
-	# offer; otherwise leave the model unset — GAIA starts fine without one and the
-	# user picks a model interactively via /model (or edits config.json / GAIA_MODEL).
-	# provider id 'llama-cpp' = GreenPi's llama.cpp router.
 	MODEL_LINE=""
 	if [ -n "$LOCAL_MODEL" ]; then
 		MODEL_LINE=",
-  \"model\": { \"provider\": \"llama-cpp\", \"id\": \"$LOCAL_MODEL\" }"
+  \"model\": { \"provider\": \"llama.cpp\", \"id\": \"$LOCAL_MODEL\" }"
 	fi
 	cat > "$CONFIG" <<EOF
 {$PLATFORM_LINE$MODEL_LINE
@@ -371,17 +280,15 @@ EOF
 	fi
 fi
 
-echo "==> 8/10 local voice (optional: piper TTS for replies, whisper STT for voice notes)"
+echo "==> 6/9 local voice (optional: piper TTS, whisper.cpp STT)"
 if [ ! -s "$CONFIG" ]; then
 	echo "no config — skipping voice setup"
 else
 	printf "Install local voice (piper + whisper.cpp + models, ~250 MB)? [y/N] "
-	read -r -n 1 yn; echo
+	if [ -t 0 ]; then read -r -n 1 yn; echo; else yn="n"; fi
 	case "$yn" in
 	[yY])
 		command -v ffmpeg >/dev/null || echo "hint: ffmpeg missing — voice needs it (sudo apt install ffmpeg / brew install ffmpeg)" >&2
-
-		# piper binary (static tarball; upstream has no apt package)
 		if command -v piper >/dev/null; then
 			echo "piper: already installed ($(command -v piper))"
 		else
@@ -407,7 +314,6 @@ else
 			fi
 		fi
 
-		# piper voice model
 		mkdir -p "$HOME/.gaia/voices"
 		if [ -s "$HOME/.gaia/voices/en_US-lessac-medium.onnx" ]; then
 			echo "piper voice: already downloaded"
@@ -425,7 +331,6 @@ else
 		fi
 		PIPER_VOICE=$HOME/.gaia/voices/en_US-lessac-medium.onnx
 
-		# whisper.cpp binary (no macOS prebuilt on gh releases — brew install whisper-cpp)
 		if command -v whisper-cli >/dev/null || command -v whisper >/dev/null; then
 			echo "whisper: already installed"
 		else
@@ -444,7 +349,6 @@ else
 				tar -xzf "$tmp/w.tgz" -C "$tmp/x"
 				wbin=$(find "$tmp/x" -type f \( -name whisper-cli -o -name whisper -o -name main \) | head -1)
 				[ -n "$wbin" ] || { echo "whisper archive contained no binary" >&2; exit 1; }
-				# keep the whole extracted dir (side-by-side libs, RUNPATH $ORIGIN)
 				cp -a "$tmp/x/." "$HOME/.gaia/whisper/"
 				chmod +x "$HOME/.gaia/whisper/$(basename "$wbin")"
 				ln -sf "$HOME/.gaia/whisper/$(basename "$wbin")" "$BIN_DIR/whisper-cli"
@@ -453,7 +357,6 @@ else
 			fi
 		fi
 
-		# whisper model (base.en — decent accuracy, runs on CPU in a few seconds)
 		if [ -s "$HOME/.gaia/whisper/ggml-base.en.bin" ]; then
 			echo "whisper model: already downloaded"
 		else
@@ -467,34 +370,34 @@ else
 		fi
 		WHISPER_MODEL=$HOME/.gaia/whisper/ggml-base.en.bin
 
-		# merge into config.json — works whether step 7 wrote it fresh or kept an existing one
-		node - "$CONFIG" "$PIPER_VOICE" "$WHISPER_MODEL" <<'EOF'
-const fs = require("fs");
-const [path, piperVoice, whisperModel] = process.argv.slice(2);
-const cfg = JSON.parse(fs.readFileSync(path, "utf8"));
-cfg.piperVoice = piperVoice;
-cfg.whisperModel = whisperModel;
-fs.writeFileSync(path, JSON.stringify(cfg, null, 2) + "\n");
-fs.chmodSync(path, 0o600);
-EOF
+		"$GAIA_PY" - "$CONFIG" "$PIPER_VOICE" "$WHISPER_MODEL" <<'PY'
+import json, os, sys
+path, piper_voice, whisper_model = sys.argv[1:4]
+with open(path) as handle:
+    cfg = json.load(handle)
+cfg["piperVoice"] = piper_voice
+cfg["whisperModel"] = whisper_model
+with open(path, "w") as handle:
+    json.dump(cfg, handle, indent=2)
+    handle.write("\n")
+os.chmod(path, 0o600)
+PY
 		echo "voice enabled in $CONFIG"
 		;;
 	*) echo "skipped — voice stays disabled (no piperVoice/whisperModel in config)" ;;
 	esac
 fi
 
-echo "==> 9/10 install systemd user service (autostart + restart on crash)"
+echo "==> 7/9 install systemd user service (autostart + restart on crash)"
 need systemctl
 mkdir -p "$HOME/.config/systemd/user"
-sed "s|@NODE_BIN@|$(dirname "$(command -v node)")|; s|@BIN_DIR@|$BIN_DIR|" "$GAIA_DIR/gaia-gateway.service" \
+sed "s|@GAIA_DIR@|$GAIA_DIR|; s|@TAU_SRC@|$TAU_SRC|; s|@BIN_DIR@|$BIN_DIR|" "$GAIA_DIR/gaia-gateway.service" \
 	> "$HOME/.config/systemd/user/gaia-gateway.service"
 systemctl --user daemon-reload
 systemctl --user enable --now gaia-gateway.service
-# start at boot without requiring a login session
 loginctl enable-linger "$USER" 2>/dev/null \
 	|| echo "note: enable-linger needs polkit/root — run 'sudo loginctl enable-linger $USER' once" >&2
 
-# sandbox: the gateway refuses to start unsandboxed, so bubblewrap must exist.
 if ! command -v bwrap >/dev/null && [ ! -x /usr/bin/bwrap ]; then
 	echo "==> installing bubblewrap (the gateway's OS sandbox)"
 	if command -v apt-get >/dev/null; then
@@ -504,12 +407,11 @@ if ! command -v bwrap >/dev/null && [ ! -x /usr/bin/bwrap ]; then
 	fi
 fi
 
-echo "==> 10/10 verify"
-"$BIN_DIR/greenpi" --version
-if command -v pi >/dev/null; then
-	echo "existing pi untouched: $(pi --version) at $(command -v pi)"
-fi
-echo "GAIA now runs on the fork and as a service:"
+echo "==> 8/9 verify"
+(cd "$GAIA_DIR" && uv run python -c "import gaia, tau_coding; print('GAIA', gaia.__version__, 'on Tau', tau_coding.__version__)")
+
+echo "==> 9/9 done"
+echo "GAIA now runs on the Tau fork and as a service:"
 echo "  systemctl --user status gaia-gateway     # state"
 echo "  journalctl --user -u gaia-gateway -f     # logs"
 if [ -n "$LOCAL_MODEL" ]; then
@@ -518,5 +420,5 @@ else
 	echo "no local model server installed — pick a model in chat with /model (any OpenAI-compatible"
 	echo "endpoint or cloud provider works; see README \"Model Setup\")"
 fi
-echo "config lives in ~/.greenpi (fresh — add models.json/providers there as needed)"
-echo "sandbox: the agent sees only its workspace (~/gaia-workspace, set \"workspace\" in the config) and its state dir — see docs/security-plan.md"
+echo "Tau config + credentials live in ~/.gaia/agent; sandbox: the agent sees only its workspace"
+echo "(~/gaia-workspace, set \"workspace\" in the config) and its state dir — see docs/security-plan.md"

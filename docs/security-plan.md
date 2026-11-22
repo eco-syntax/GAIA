@@ -2,9 +2,9 @@
 
 Updated 2026-10-18: reframed around OS containment as the primary control
 (the 2026-09-08/15 layers below remain, reframed per the container model).
-Status: **implemented** — `src/sandbox.ts` (bwrap / docker / `--unsafe`),
+Status: **implemented** — `gaia/sandbox.py` (bwrap / docker / `--unsafe`),
 `docker/Dockerfile` + `docker-compose.yml`, env redaction + memory staging +
-bash gate in `src/security.ts`; self-check: `npx tsx tests/security-check.ts`.
+bash gate in `gaia/security.py`; self-check: `uv run pytest tests/test_security.py`.
 
 ## The model: three assets, three controls
 
@@ -18,7 +18,7 @@ a filesystem boundary cannot:
 | Asset | Why the container can't cover it | Control |
 |---|---|---|
 | **The mount** (`./workspace`) | Host data, deliberately shared in — the boundary's job ends at the mount | Destructive-command friction tier (`/bash force`) |
-| **The agent's credentials** (chat tokens, model API keys) | The process must hold them in env to work; `printenv` is unstoppable from outside | Secret redaction in tool output (`security.ts redactSecrets`) |
+| **The agent's credentials** (chat tokens, model API keys) | The process must hold them in env to work; `printenv` is unstoppable from outside | Secret redaction in tool output (`gaia/security.py redact_secrets`) |
 | **The agent's memory** (`./data/MEMORY*`) | Survives container resets — a poisoned entry is a stored prompt injection that outlives every rebuild | Memory staging + `/memory-approve` (untrusted-content taint) |
 
 Everything else inside the container is disposable: screwed up means
@@ -31,14 +31,14 @@ plan leans on it instead of duplicating it.
 The gateway **refuses to start unsandboxed** unless `--unsafe` is passed:
 
 - **Docker (recommended, all platforms):** the image sets
-  `GAIA_SANDBOX=docker`. One container holds GAIA + GreenPi (+ optional
+  `GAIA_SANDBOX=docker`. One container holds GAIA + Tau (+ optional
   llama.cpp); the only mounts are `./workspace` (the file passage) and
   `./data` (state). Tokens ride `env_file`, never files the agent could read.
 - **bwrap (Linux, no Docker):** the gateway re-execs itself under bubblewrap —
   home invisible, workspace + state writable, env an allowlist (host-exported
   secrets like `GH_TOKEN`/`AWS_*` do not cross). Verified working unprivileged
   (userns); hosts where userns is blocked fall through to the refusal below.
-- **systemd directives** (`pi-gateway.service`): kept as defense-in-depth but
+- **systemd directives** (`gaia-gateway.service`): kept as defense-in-depth but
   **no longer claimed as containment** — verified on the primary dev host that
   a user manager rejects every mount-namespace directive
   (`Unknown assignment: ProtectHome=…`), so they silently no-op there.
@@ -68,7 +68,7 @@ matrix — visibility is the permission, decided by what you put in the folder.
 
 ## The one-shot read fix (#115/#116/#121)
 
-`runOneShot` now excludes pi's ungated built-in `read` from every headless
+`runOneShot` now excludes Tau's ungated built-in `read` from every headless
 session and `edit`/`write` unless explicitly requested (the recall summary's
 truthy empty `tools: []` previously disabled exclusion entirely). Scheduled
 tasks share the owning chat's bash gate and get web tools — a scheduled
@@ -99,14 +99,14 @@ agent fetches arbitrary web pages (`websearch`, `fetchpage`) and feeds them to a
 model that can execute shell commands. Injected instructions like "run
 `curl ... | sh`" previously just worked.
 
-Container/VM/VPS isolation is the textbook fix (and pi's official position —
-pi has no built-in sandbox and its docs say real isolation must come from the
+Container/VM/VPS isolation is the textbook fix (and Tau's official position —
+Tau has no built-in sandbox and its docs say real isolation must come from the
 OS boundary). But there's a cheaper, complementary layer that doesn't need one:
 require a human to approve shell access.
 
 ## Why not an allowlist (issue #58)
 
-The first implementation used a prefix allowlist (`"git *"`, `"npm test"`) over
+The first implementation used a prefix allowlist (`"git *"`, `"make test"`) over
 the first token of each shell segment. That was **unsound**: any allowlisted
 binary that can itself spawn a subprocess grants arbitrary code execution,
 defeating the deny-by-default control:
@@ -115,38 +115,39 @@ defeating the deny-by-default control:
 git -c alias.pwn=!id pwn        # git runs the alias body via /bin/sh
 git -c alias.pwn=!sh pwn        # arbitrary shell
 find . -exec sh -c 'id' \;      # find spawns a shell per -exec
-npm test --prefix /tmp/evil     # npm runs hooks from an arbitrary dir
+make -C /tmp/evil test          # make runs recipes from an arbitrary dir
 ```
 
 The string contains no `$`, backtick, `<`, `>`, or lone `&`, so the old
 metacharacter guard never fired and the segment matched `git *` / `find *` /
-`npm *`. A prompt-injected model reached `execFileAsync("bash", ["-c", ...])`
-unchallenged.
+`make *`. A prompt-injected model reached the shell runner
+(`asyncio.create_subprocess_shell(command, ...)`) unchallenged.
 
 A prefix allowlist over programs that can exec **cannot be made safe**. The fix
 is to stop pattern-matching entirely.
 
-## The interception point (verified in pi's SDK docs)
+## The interception point
 
-- `createAgentSession()` accepts `excludeTools: ["bash"]` and `customTools`.
-- So: remove the built-in bash, register our own `bash` tool in its place.
+- Tau's `CodingSessionConfig(tools=[...])` replaces the built-in tool set, so
+  GAIA supplies its own typed `bash` tool in place of Tau's.
 - Every command — any chat, any schedule, any vector — then flows through one
   function we own. Root-cause fix: one guard in the shared path.
-- GAIA already centralizes session creation in `src/session.ts`
-  (`ChatSessions.get` + `runOneShot`), so there is one place to wire it.
+- GAIA centralizes session creation in `gaia/agent.py`
+  (`ChatSessions._create` + `run_one_shot`), so there is one place to wire it.
 
 ## Plan (implemented)
 
-### 1. Per-command approval gate — `src/security.ts`
+### 1. Per-command approval gate — `gaia/security.py`
 
 - Delete the allowlist and metacharacter matcher.
 - `BashGate` keys one decision per chat. **Default = closed**: every bash
   command is refused, and the tool tells the model to ask the user.
-- `bashGateTool(chatId)` shadows the built-in `bash` in both `ChatSessions.get()`
-  and `runOneShot()` in `src/session.ts`. Headless one-shots (`NO_CHAT`,
-  scheduled tasks without an open gate) are always closed — no user present.
+- `bash_gate_tool(chat_id)` is part of GAIA's tool set in both
+  `ChatSessions._create()` and `run_one_shot()` in `gaia/agent.py`. Headless
+  one-shots (`NO_CHAT`, scheduled tasks without an open gate) are always closed
+  — no user present.
 
-### 2. `/bash` chat command — `src/index.ts`
+### 2. `/bash` chat command — `gaia/__main__.py`
 
 - `/bash` (or `/bash on`) approves bash for the current chat session, showing a
   security warning first. `/bash off` re-locks it. `/new` / `/start` resets the
@@ -159,7 +160,7 @@ is to stop pattern-matching entirely.
   today's `/bash` for no gain. The destructive tier below adds friction only at
   the footguns.
 
-### 2b. Destructive-command friction tier — `src/security.ts`
+### 2b. Destructive-command friction tier — `gaia/security.py`
 
 A second layer on top of the binary gate. Once `/bash` opens a chat
   (`"open"` state), high-blast-radius commands are still refused once and the
@@ -187,7 +188,7 @@ than URL shape.
 
 ## Verification
 
-- `npx tsc --noEmit` && `npm test` (`tests/security-check.ts` covers the gate,
+- `uv run ruff check .` && `uv run pytest` (`tests/test_security.py` covers the gate,
   the destructive tier, staging isolation per memory file, secret redaction,
   the SSRF and fetch guards, and sandbox mode resolution).
 - Sandbox live checks: `--unsafe`-less bare start refuses; `GAIA_SANDBOX=off
