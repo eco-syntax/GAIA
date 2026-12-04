@@ -211,15 +211,15 @@ EOF
 	fi
 fi
 
-echo "==> 5/9 gateway config (~/.gaia/config.json)"
-CONFIG=$HOME/.gaia/config.json
+echo "==> 5/9 gateway config (~/.gaia/config.toml)"
+CONFIG=$HOME/.gaia/config.toml
 if [ -s "$CONFIG" ]; then
 	echo "config exists, keeping it"
 else
 	mkdir -p "$(dirname "$CONFIG")"
 	printf "Chat platform — Matrix (default) or Telegram? [M/t] "
 	if [ -t 0 ]; then read -r -n 1 platform; echo; else platform="m"; fi
-	PLATFORM_LINE=""
+	PLATFORM_BLOCK=""
 	case "$platform" in
 	[tT]*)
 		while true; do
@@ -235,9 +235,8 @@ else
 			case "$CHAT_ID" in ''|*[!0-9]*) echo "need a numeric chat id" >&2; continue;; esac
 			break
 		done
-		PLATFORM_LINE="
-  \"telegramBotToken\": \"$TOKEN\",
-  \"allowedChatIds\": [$CHAT_ID]"
+		PLATFORM_BLOCK="telegramBotToken = \"$TOKEN\"
+allowedChatIds = [\"$CHAT_ID\"]"
 		;;
 	*)
 		while true; do
@@ -256,27 +255,28 @@ else
 			break
 		done
 		read -r -p "Room id to allow (Element → room settings → Advanced → Internal room ID): " ROOM_ID
-		PLATFORM_LINE="
-  \"matrixHomeserver\": \"$HOMESERVER\",
-  \"matrixUserId\": \"$USER_ID\",
-  \"matrixAccessToken\": \"$MTOKEN\",
-  \"allowedMatrixRoomIds\": [\"$ROOM_ID\"]"
+		PLATFORM_BLOCK="matrixHomeserver = \"$HOMESERVER\"
+matrixUserId = \"$USER_ID\"
+matrixAccessToken = \"$MTOKEN\"
+allowedMatrixRoomIds = [\"$ROOM_ID\"]"
 		;;
 	esac
-	MODEL_LINE=""
+	MODEL_BLOCK=""
 	if [ -n "$LOCAL_MODEL" ]; then
-		MODEL_LINE=",
-  \"model\": { \"provider\": \"llama.cpp\", \"id\": \"$LOCAL_MODEL\" }"
+		MODEL_BLOCK="
+
+[model]
+provider = \"llama.cpp\"
+id = \"$LOCAL_MODEL\""
 	fi
 	cat > "$CONFIG" <<EOF
-{$PLATFORM_LINE$MODEL_LINE
-}
+$PLATFORM_BLOCK$MODEL_BLOCK
 EOF
 	chmod 600 "$CONFIG"
 	if [ -n "$LOCAL_MODEL" ]; then
 		echo "wrote $CONFIG (model ids on the router: curl http://127.0.0.1:8080/models)"
 	else
-		echo "wrote $CONFIG (no default model — run /model in chat, or set GAIA_MODEL=provider/id)"
+		echo "wrote $CONFIG (no default model — run /model in chat to pick one)"
 	fi
 fi
 
@@ -370,17 +370,14 @@ else
 		fi
 		WHISPER_MODEL=$HOME/.gaia/whisper/ggml-base.en.bin
 
-		"$GAIA_PY" - "$CONFIG" "$PIPER_VOICE" "$WHISPER_MODEL" <<'PY'
-import json, os, sys
-path, piper_voice, whisper_model = sys.argv[1:4]
-with open(path) as handle:
-    cfg = json.load(handle)
-cfg["piperVoice"] = piper_voice
-cfg["whisperModel"] = whisper_model
-with open(path, "w") as handle:
-    json.dump(cfg, handle, indent=2)
-    handle.write("\n")
-os.chmod(path, 0o600)
+		"$GAIA_PY" - "$PIPER_VOICE" "$WHISPER_MODEL" <<'PY'
+import sys
+from gaia.config import update_config_file
+piper_voice, whisper_model = sys.argv[1:3]
+def _set_voice(cfg: dict) -> None:
+    cfg["piperVoice"] = piper_voice
+    cfg["whisperModel"] = whisper_model
+update_config_file(_set_voice)
 PY
 		echo "voice enabled in $CONFIG"
 		;;
@@ -398,15 +395,6 @@ systemctl --user enable --now gaia-gateway.service
 loginctl enable-linger "$USER" 2>/dev/null \
 	|| echo "note: enable-linger needs polkit/root — run 'sudo loginctl enable-linger $USER' once" >&2
 
-if ! command -v bwrap >/dev/null && [ ! -x /usr/bin/bwrap ]; then
-	echo "==> installing bubblewrap (the gateway's OS sandbox)"
-	if command -v apt-get >/dev/null; then
-		sudo apt-get install -y bubblewrap || echo "WARNING: could not install bubblewrap — the gateway will refuse to start; run 'sudo apt install bubblewrap'" >&2
-	else
-		echo "WARNING: install bubblewrap manually (the gateway will refuse to start without it)" >&2
-	fi
-fi
-
 echo "==> 8/9 verify"
 (cd "$GAIA_DIR" && uv run python -c "import gaia, tau_coding; print('GAIA', gaia.__version__, 'on Tau', tau_coding.__version__)")
 
@@ -420,5 +408,6 @@ else
 	echo "no local model server installed — pick a model in chat with /model (any OpenAI-compatible"
 	echo "endpoint or cloud provider works; see README \"Model Setup\")"
 fi
-echo "Tau config + credentials live in ~/.gaia/agent; sandbox: the agent sees only its workspace"
-echo "(~/gaia-workspace, set \"workspace\" in the config) and its state dir — see docs/security-plan.md"
+echo "Tau config + credentials live in ~/.gaia/agent; the agent's working root is ~/gaia-workspace"
+echo "(set \"workspace\" in ~/.gaia/config.toml to change it). GAIA does not sandbox itself — for"
+echo "containment, run the whole process in a container, VM, or dedicated user account (docs/security.md)."

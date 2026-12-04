@@ -31,12 +31,11 @@ from tau_coding.session import CodingSession, CodingSessionConfig, ModelChoice, 
 from tau_coding.tools import create_coding_tools, create_read_tool_definition
 
 from .attachments import attachment_tool
-from .config import Config, ModelSpec, set_model, state_dir
+from .config import Config, ModelSpec, set_model, state_dir, workspace_dir
 from .format import strip_reasoning
 from .memory import load_memory, memory_file_for_chat, memory_tools
 from .plan import plans_dir, write_plan_tool
 from .platform import ChatRef, chat_key
-from .sandbox import workspace_dir
 from .schedules import schedule_tool
 from .security import NO_CHAT, bash_gate, bash_gate_tool
 from .web import web_tools

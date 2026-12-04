@@ -1,6 +1,6 @@
 """GAIA gateway entry point.
 
-Ported from the original TypeScript gateway: resolve the sandbox, start every configured chat
+Ported from the original TypeScript gateway: start every configured chat
 transport, and run each chat's turns through a Tau coding session.
 """
 
@@ -15,7 +15,7 @@ from pathlib import Path
 
 from .agent import ChatSessions, run_delegate, turn_outcome
 from .attachments import save_attachment
-from .config import Config, load_config
+from .config import Config, load_config, workspace_dir
 from .format import to_spoken_text
 from .identity import consume_link, create_pending_link, whoami
 from .memory import (
@@ -29,14 +29,6 @@ from .memory import (
 from .net import deepest_cause, error_code, sleep
 from .plan import ACT_PROMPT, MODE_ENDED, PLAN_PROMPT
 from .platform import CallbackPress, ChatMessage, ChatRef, InlineButton, Platform, chat_key
-from .sandbox import (
-    UNSAFE_FLAG,
-    describe_sandbox,
-    enter_sandbox,
-    is_contained,
-    resolve_sandbox_mode,
-    workspace_dir,
-)
 from .schedule_store import list_schedules, load_schedules
 from .schedules import start_scheduler
 from .security import bash_gate
@@ -56,9 +48,8 @@ def _describe_error(err: BaseException) -> str:
 
 
 class Gateway:
-    def __init__(self, config: Config, sandbox, workspace: Path) -> None:
+    def __init__(self, config: Config, workspace: Path) -> None:
         self.config = config
-        self.sandbox = sandbox
         self.workspace = workspace
         self.chats = ChatSessions(config)
         self.platforms: dict[str, Platform] = {}
@@ -129,7 +120,7 @@ class Gateway:
                         {"command": "delegate", "description": "Implement a plan file in a fresh session"},
                         {"command": "link", "description": "Link this chat to another chat's identity"},
                         {"command": "whoami", "description": "Show the linked identity"},
-                        {"command": "status", "description": "Show sandbox, model, and bash state"},
+                        {"command": "status", "description": "Show model and bash state"},
                         {"command": "stop", "description": "Interrupt the current turn"},
                         {"command": "model", "description": "Show or switch the model"},
                         {"command": "refresh", "description": "Reload provider catalogs"},
@@ -602,7 +593,6 @@ class Gateway:
             return
         if prompt == "/status":
             lines = [
-                f"Sandbox: {describe_sandbox(self.sandbox, self.workspace)}",
                 f"Model: {await self.chats.current_model()}",
                 f"Bash: {'locked (approve with /bash)' if bash_gate.blocked(chat_id) else 'approved for this session'}",
             ]
@@ -665,35 +655,16 @@ class Gateway:
 
 
 async def _amain() -> int:
-    unsafe_flag = UNSAFE_FLAG in sys.argv
     try:
         config = load_config()
     except ValueError as err:
         print(f"gaia-gateway: {err}", file=sys.stderr)
         return 1
-    sandbox = resolve_sandbox_mode(config.sandbox, unsafe_flag)
     workspace = workspace_dir(config.workspace)
+    workspace.mkdir(parents=True, exist_ok=True, mode=0o700)
+    print(f"workspace: {workspace} (no sandbox — the agent runs with your privileges)")
 
-    if not is_contained(sandbox):
-        if sandbox == "off" and not unsafe_flag:
-            print(
-                "GAIA refused to start unsandboxed.\n"
-                "Run it in a container (docker compose up — see README), install bubblewrap for the\n"
-                "bwrap sandbox (sudo apt install bubblewrap), or pass --unsafe to run bare\n"
-                "(the agent then sees the host filesystem it runs on — know what that means).",
-                file=sys.stderr,
-            )
-            return 1
-        if sandbox == "off" and unsafe_flag:
-            print("\x1b[31m⚠ UNSANDBOXED: the agent can read and write the host filesystem it runs on.\x1b[0m")
-            print("\x1b[31m  Prefer the container or bwrap; see the README. This banner prints every start.\x1b[0m")
-        exit_code = await enter_sandbox(sandbox, workspace, ["-m", "gaia", *sys.argv[1:]])
-        # bwrap ran the gateway in a child and waited for it; this parent must not
-        # start a second gateway. Propagate the child's exit code instead.
-        return exit_code
-
-    print(describe_sandbox(sandbox, workspace))
-    gateway = Gateway(config, sandbox, workspace)
+    gateway = Gateway(config, workspace)
 
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):

@@ -149,3 +149,32 @@ async def test_build_session_local_fallback_keeps_thinking_off(tmp_path, monkeyp
         assert session.thinking_level == "off"
     finally:
         await session.aclose()
+
+
+def test_config_toml_roundtrip(tmp_path) -> None:
+    from gaia import config as gaia_config
+
+    prev = gaia_config.STATE_DIR
+    gaia_config.with_state_dir(tmp_path)
+    try:
+        (tmp_path / "config.toml").write_text(
+            'matrixHomeserver = "https://matrix.org"\n'
+            'matrixUserId = "@gaia-bot:matrix.org"\n'
+            'matrixAccessToken = "tok"\n'
+            'allowedMatrixRoomIds = ["!room:matrix.org"]\n\n'
+            "[model]\n"
+            'provider = "llama.cpp"\n'
+            'id = "Qwen3.5-9B-Q4_K_M"\n',
+            encoding="utf-8",
+        )
+        cfg = gaia_config.load_config()
+        assert cfg.matrixUserId == "@gaia-bot:matrix.org"
+        assert cfg.allowedMatrixRoomIds == ["!room:matrix.org"]
+        assert cfg.model == ModelSpec(provider="llama.cpp", id="Qwen3.5-9B-Q4_K_M")
+
+        gaia_config.set_model(cfg, ModelSpec(provider="lmstudio", id="unsloth/Inkling-2-Mini-GGUF:UD-IQ4_XS"))
+        reloaded = gaia_config.load_config()
+        assert reloaded.model == ModelSpec(provider="lmstudio", id="unsloth/Inkling-2-Mini-GGUF:UD-IQ4_XS")
+        assert reloaded.matrixUserId == "@gaia-bot:matrix.org"
+    finally:
+        gaia_config.with_state_dir(prev)

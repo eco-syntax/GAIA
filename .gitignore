@@ -10,8 +10,6 @@ __pycache__/
 workspace/
 data/
 models/
-.env
 
-# Staged docker build context + a local Tau checkout used for development
-docker/context/
+# Local Tau checkout used for development
 tau/

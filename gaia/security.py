@@ -4,8 +4,11 @@ Ported from the original TypeScript gateway. Registers a custom tool named ``bas
 command from any chat or schedule flows through one gate we own.
 
 There is NO command allowlist: any allowlisted binary that can spawn a
-subprocess grants arbitrary command execution, so containment comes from the OS
-sandbox, not from matching strings. Instead:
+subprocess grants arbitrary command execution, so this gate is friction, not
+containment — a determined model defeats it. Real isolation is the operator's
+job: run the whole process in a container, VM, or dedicated user account (see
+docs/security.md). What the gate buys is a human in the loop and friction at
+the obvious footguns:
 
 * the gate is CLOSED by default — the tool refuses every command;
 * ``/bash`` approves non-destructive commands for a chat;
@@ -28,7 +31,8 @@ DEFAULT_TIMEOUT_S = 120
 MAX_TIMEOUT_S = 600
 
 # Secret redaction: any environment value whose name looks like a credential is
-# replaced wherever it appears in tool output.
+# replaced wherever it appears in tool output. Best-effort only — an obfuscated
+# exfil defeats it, so treat it as noise reduction, not a control.
 _SECRET_VALUES = [
     value
     for name, value in os.environ.items()

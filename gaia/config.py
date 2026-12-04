@@ -1,6 +1,6 @@
-"""Gateway configuration: file + environment loading, allow-list validation.
+"""Gateway configuration: ``~/.gaia/config.toml`` loading and allow-list validation.
 
-Ported from the original the original TypeScript gateway. ``GAIA_STATE`` points the registry
+Ported from the original TypeScript gateway. ``GAIA_STATE`` points the registry
 and state at a temp dir instead of the live ``~/.gaia`` (tests rely on this).
 """
 
@@ -8,14 +8,24 @@ from __future__ import annotations
 
 import json
 import os
+import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal
 
 from .platform import ChatRef
 
 STATE_DIR = Path(os.environ.get("GAIA_STATE") or (Path.home() / ".gaia"))
 RESEARCH_DIR = STATE_DIR / "research"
+
+
+def workspace_dir(config_workspace: str | None = None) -> Path:
+    """The agent's working root — everything its file tools can reach.
+
+    ``GAIA_WORKSPACE`` wins over the configured value, so a service manager or
+    launcher can pin the path without editing ``config.toml``.
+    """
+    raw = config_workspace or os.environ.get("GAIA_WORKSPACE") or str(Path.home() / "gaia-workspace")
+    return Path(raw).expanduser().resolve()
 
 
 @dataclass
@@ -67,74 +77,49 @@ class Config:
     whisperModel: str | None = None
     allowedCommands: list[str] = field(default_factory=list)
     workspace: str | None = None
-    sandbox: Literal["auto", "bwrap", "docker", "off"] | None = None
-
-
-def _split(value: str) -> list[str]:
-    return [part.strip() for part in value.split(",") if part.strip()]
-
-
-def _parse_model_spec(value: str, prev: ModelSpec | None) -> ModelSpec:
-    """Parse ``provider/id``; a bare id is ambiguous once catalogs mix providers."""
-    slash = value.find("/")
-    if slash <= 0 or slash == len(value) - 1:
-        raise ValueError(f'GAIA model env var must be "provider/id" (e.g. llama.cpp/qwen3-8b), got "{value}"')
-    spec = ModelSpec(provider=value[:slash], id=value[slash + 1 :])
-    if prev is not None:
-        spec.contextWindow = prev.contextWindow
-        spec.maxTokens = prev.maxTokens
-    return spec
-
-
-# Environment overrides for container installs: tokens and allow-lists come from
-# an env file outside the container, never from a file the agent could read.
-_ENV_OVERRIDES: dict[str, object] = {
-    "GAIA_TELEGRAM_BOT_TOKEN": ("telegramBotToken", "str"),
-    "GAIA_ALLOWED_CHAT_IDS": ("allowedChatIds", "list"),
-    "GAIA_ALLOWED_TELEGRAM_USER_IDS": ("allowedTelegramUserIds", "list"),
-    "GAIA_SLACK_BOT_TOKEN": ("slackBotToken", "str"),
-    "GAIA_SLACK_APP_TOKEN": ("slackAppToken", "str"),
-    "GAIA_ALLOWED_SLACK_CHAT_IDS": ("allowedSlackChatIds", "list"),
-    "GAIA_DISCORD_BOT_TOKEN": ("discordBotToken", "str"),
-    "GAIA_ALLOWED_DISCORD_CHAT_IDS": ("allowedDiscordChatIds", "list"),
-    "GAIA_MATRIX_HOMESERVER": ("matrixHomeserver", "str"),
-    "GAIA_MATRIX_USER_ID": ("matrixUserId", "str"),
-    "GAIA_MATRIX_ACCESS_TOKEN": ("matrixAccessToken", "str"),
-    "GAIA_ALLOWED_MATRIX_ROOM_IDS": ("allowedMatrixRoomIds", "list"),
-    "GAIA_MODEL": ("model", "model"),
-    "GAIA_PLAN_MODEL": ("planModel", "model"),
-    "GAIA_ACT_MODEL": ("actModel", "model"),
-    "GAIA_WORKSPACE": ("workspace", "str"),
-    "GAIA_SANDBOX": ("sandbox", "str"),
-    "GAIA_PIPER_VOICE": ("piperVoice", "str"),
-    "GAIA_WHISPER_MODEL": ("whisperModel", "str"),
-}
 
 
 def _raw_from_file() -> dict:
-    path = STATE_DIR / "config.json"
+    path = STATE_DIR / "config.toml"
     try:
-        return json.loads(path.read_text("utf-8"))
+        return tomllib.loads(path.read_text("utf-8"))
     except FileNotFoundError:
         return {}
-    except json.JSONDecodeError as exc:
+    except tomllib.TOMLDecodeError as exc:
         raise ValueError(f"Could not parse {path}: {exc}") from exc
 
 
-def _apply_env_overrides(raw: dict) -> None:
-    for key, (attr, kind) in _ENV_OVERRIDES.items():
-        value = os.environ.get(key)
-        if value is None or value == "":
+def _toml_scalar(value: object) -> str:
+    if isinstance(value, str):
+        return json.dumps(value)
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, int | float):
+        return str(value)
+    if isinstance(value, list | tuple):
+        return "[" + ", ".join(_toml_scalar(item) for item in value) + "]"
+    raise TypeError(f"Unsupported TOML value: {value!r}")
+
+
+def _to_toml(raw: dict) -> str:
+    scalars: list[str] = []
+    tables: list[str] = []
+    for key, value in raw.items():
+        if value is None:
             continue
-        if kind == "list":
-            raw[attr] = _split(value)
-        elif kind == "model":
-            raw[attr] = _parse_model_spec(value, raw.get(attr))
-        elif kind == "str":
-            raw[attr] = value
-    # Legacy env keys used by the original gateway's docs.
-    if os.environ.get("GAIA_ALLOWED_CHAT_IDS") and "allowedChatIds" not in raw:
-        raw["allowedChatIds"] = _split(os.environ["GAIA_ALLOWED_CHAT_IDS"])
+        if isinstance(value, dict):
+            lines = [f"[{key}]"]
+            for k, v in value.items():
+                if v is not None:
+                    lines.append(f"{k} = {_toml_scalar(v)}")
+            tables.append("\n".join(lines))
+        else:
+            scalars.append(f"{key} = {_toml_scalar(value)}")
+    parts: list[str] = []
+    if scalars:
+        parts.append("\n".join(scalars))
+    parts.extend(tables)
+    return ("\n\n".join(parts) + "\n") if parts else ""
 
 
 @dataclass(frozen=True)
@@ -150,7 +135,7 @@ def _configured_platforms(raw: dict) -> list[_ConfiguredPlatform]:
         out.append(_ConfiguredPlatform("telegram", list(raw.get("allowedChatIds") or []), "allowedChatIds"))
     if raw.get("slackBotToken") or raw.get("slackAppToken"):
         if not raw.get("slackBotToken") or not raw.get("slackAppToken"):
-            raise ValueError("slack requires both slackBotToken (xoxb-…) and slackAppToken (xapp-…) in config.json")
+            raise ValueError("slack requires both slackBotToken (xoxb-…) and slackAppToken (xapp-…) in config.toml")
         out.append(_ConfiguredPlatform("slack", list(raw.get("allowedSlackChatIds") or []), "allowedSlackChatIds"))
     if raw.get("discordBotToken"):
         out.append(
@@ -158,30 +143,22 @@ def _configured_platforms(raw: dict) -> list[_ConfiguredPlatform]:
         )
     if raw.get("matrixHomeserver") or raw.get("matrixAccessToken") or raw.get("matrixUserId"):
         if not raw.get("matrixHomeserver") or not raw.get("matrixAccessToken") or not raw.get("matrixUserId"):
-            raise ValueError("matrix requires matrixHomeserver, matrixUserId and matrixAccessToken in config.json")
+            raise ValueError("matrix requires matrixHomeserver, matrixUserId and matrixAccessToken in config.toml")
         out.append(_ConfiguredPlatform("matrix", list(raw.get("allowedMatrixRoomIds") or []), "allowedMatrixRoomIds"))
     return out
 
 
 def load_config() -> Config:
-    """Read the config file, apply env overrides, and fail closed on allow-lists."""
-    path = STATE_DIR / "config.json"
-    try:
-        raw = _raw_from_file()
-    except ValueError:
-        raise
+    """Read ``config.toml`` and fail closed on allow-lists."""
+    path = STATE_DIR / "config.toml"
+    raw = _raw_from_file()
     if not raw:
-        # Container installs have no config.json: everything arrives via env.
-        _apply_env_overrides(raw)
-        if not raw:
-            raise ValueError(
-                f"No {path} and no GAIA_* environment variables — create one with at least one chat "
-                "platform token (telegramBotToken, slackBotToken+slackAppToken, discordBotToken, or "
-                "matrixHomeserver+matrixUserId+matrixAccessToken) and a non-empty allow-list, or set "
-                "GAIA_TELEGRAM_BOT_TOKEN / GAIA_ALLOWED_CHAT_IDS in the environment."
-            )
-    else:
-        _apply_env_overrides(raw)
+        raise ValueError(
+            f"No {path} — create one with at least one chat platform token "
+            "(telegramBotToken, slackBotToken+slackAppToken, discordBotToken, or "
+            "matrixHomeserver+matrixUserId+matrixAccessToken) and a non-empty allow-list "
+            "(or run ./install.sh to generate it)."
+        )
 
     platforms = _configured_platforms(raw)
     if not platforms:
@@ -219,7 +196,6 @@ def load_config() -> Config:
         whisperModel=raw.get("whisperModel"),
         allowedCommands=list(raw.get("allowedCommands") or []),
         workspace=raw.get("workspace"),
-        sandbox=raw.get("sandbox"),
     )
 
 
@@ -239,11 +215,12 @@ def _spec_or_none(value: object) -> ModelSpec | None:
 
 
 def update_config_file(mutate) -> None:
-    """Read config.json, apply ``mutate``, and write it back with 0600 perms."""
-    path = STATE_DIR / "config.json"
-    raw = json.loads(path.read_text("utf-8"))
+    """Read config.toml, apply ``mutate``, and write it back with 0600 perms."""
+    ensure_state_dir()
+    path = STATE_DIR / "config.toml"
+    raw = _raw_from_file()
     mutate(raw)
-    path.write_text(json.dumps(raw, indent=2) + "\n", encoding="utf-8")
+    path.write_text(_to_toml(raw), encoding="utf-8")
     path.chmod(0o600)
 
 

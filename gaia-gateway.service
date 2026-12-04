@@ -10,15 +10,11 @@ ExecStart=@GAIA_DIR@/.venv/bin/python -m gaia
 Restart=on-failure
 RestartSec=3
 
-# OS-level containment: even a successful prompt injection can't write outside
-# state/workspace, escalate, or touch system paths (docs/security-plan.md).
-# The filesystem sandbox is built by bwrap (gaia/sandbox.py): --ro-bind / plus
-# --tmpfs /home,/tmp means nothing outside state/workspace is writable anyway.
-# systemd's own mount-namespace hardening (ProtectSystem/ProtectHome/PrivateTmp)
-# is deliberately NOT set: on Ubuntu's AppArmor user-namespace restriction,
-# bwrap nested inside systemd's mount sandbox loses its "bwrap" profile
-# transition and fails with "No permissions to create a new namespace".
-# Capability-level hardening that doesn't create mount namespaces is fine:
+# GAIA does not sandbox itself: the agent runs with this service user's
+# privileges, so it can reach anything that user can. For containment, run the
+# whole gateway inside a container, a VM, or a dedicated user account — see
+# docs/security.md. The two directives below are cheap capability hardening
+# that does not require (and does not create) a mount namespace:
 NoNewPrivileges=yes
 RestrictSUIDSGID=yes
 

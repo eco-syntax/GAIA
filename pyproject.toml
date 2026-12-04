@@ -19,7 +19,7 @@ gaia-gateway = "gaia.__main__:main"
 
 [tool.uv.sources]
 # GAIA runs on the colbymbrown/tau fork. A local checkout is the development
-# default; install.sh / docker/build.sh stage the fork next to this repo.
+# default; install.sh stages the fork next to this repo.
 tau-ai = { path = "../tau", editable = true }
 
 [dependency-groups]
