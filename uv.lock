@@ -140,7 +140,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "httpx", extras = ["socks"], specifier = ">=0.27" },
-    { name = "tau-ai", editable = "../tau" },
+    { name = "tau-ai", git = "https://github.com/colbymbrown/tau?branch=main" },
     { name = "websockets", specifier = ">=12" },
 ]
 
@@ -759,7 +759,7 @@ wheels = [
 [[package]]
 name = "tau-ai"
 version = "0.4.11"
-source = { editable = "../tau" }
+source = { git = "https://github.com/colbymbrown/tau?branch=main#609b82db12088a605d202b9eba3104747fc6997c" }
 dependencies = [
     { name = "anyio" },
     { name = "httpx", extra = ["socks"] },
@@ -770,26 +770,6 @@ dependencies = [
     { name = "rich" },
     { name = "textual" },
     { name = "typer" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "anyio", specifier = ">=4.0" },
-    { name = "httpx", extras = ["socks"], specifier = ">=0.27" },
-    { name = "packaging", specifier = ">=24.0" },
-    { name = "pillow", specifier = ">=11.0" },
-    { name = "pydantic", specifier = ">=2.11" },
-    { name = "pygments", specifier = ">=2.18" },
-    { name = "rich", specifier = ">=13.0" },
-    { name = "textual", specifier = ">=8.2.8" },
-    { name = "typer", specifier = ">=0.12" },
-]
-
-[package.metadata.requires-dev]
-dev = [
-    { name = "mypy", specifier = ">=1.10" },
-    { name = "pytest", specifier = ">=8.0" },
-    { name = "ruff", specifier = ">=0.5" },
 ]
 
 [[package]]

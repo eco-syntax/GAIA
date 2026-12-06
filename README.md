@@ -64,7 +64,7 @@ cd ~/GAIA
 ./install.sh
 ```
 
-`install.sh` installs `uv`, clones the [Tau](https://github.com/colbymbrown/tau) fork beside the repo, builds the virtualenv, and writes `~/.gaia/config.toml` — prompting for your chat platform (Matrix by default, Telegram as an alternative). It then installs a systemd **user service** so the gateway starts on login and restarts on crash.
+`install.sh` installs `uv`, builds the virtualenv with the pinned Tau fork (resolved from `uv.lock` — no Tau checkout needed), and writes `~/.gaia/config.toml` — prompting for your chat platform (Matrix by default, Telegram as an alternative). It then installs a systemd **user service** so the gateway starts on login and restarts on crash.
 
 It does **not** require a model server, but if the machine has nothing else it *offers* to install a llama.cpp router plus the CPU-friendly [Qwen3.5-9B](https://huggingface.co/unsloth/Qwen3.5-9B-GGUF) model (~5.7 GB, runs without a GPU). If it detects LM Studio, Ollama, or llama.cpp already running, it uses that instead. Set `GAIA_NO_LOCAL=1` to skip the offer entirely (non-interactive installs).
 
@@ -77,12 +77,16 @@ journalctl --user -u gaia-gateway -f     # logs
 
 ### Manual install (any OS with Python 3.12+ and [uv](https://docs.astral.sh/uv/))
 
-Keep a Tau checkout beside GAIA (the build expects `../tau`), then:
-
 ```bash
 git clone https://github.com/eco-syntax/GAIA.git ~/GAIA
-git clone https://github.com/colbymbrown/tau.git ~/tau
 cd ~/GAIA && uv sync
+```
+
+`uv sync` installs GAIA together with the Tau fork commit pinned in `uv.lock`. To work on Tau itself, point GAIA's venv at a live, editable Tau checkout instead:
+
+```bash
+git clone https://github.com/colbymbrown/tau.git ~/tau
+cd ~/GAIA && uv pip install -e ../tau   # reverts on the next `uv sync`
 ```
 
 Write `~/.gaia/config.toml` with at least one platform and a non-empty allow-list (see [Configuration](#️-configuration)), then:

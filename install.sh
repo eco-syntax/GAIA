@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
-# install.sh — install the Tau fork, wire GAIA to it, and start the gateway.
+# install.sh — install GAIA and start its gateway.
 #
-# - GAIA runs on the colbymbrown/tau fork (the Python Pi-style harness), installed
-#   as a local checkout beside this repo so uv can consume it via [tool.uv.sources].
-# - Idempotent: re-run to update both Tau and GAIA.
+# - GAIA depends on the colbymbrown/tau fork (the Python Pi-style harness); uv
+#   resolves it from the git ref pinned in uv.lock — no Tau checkout needed.
+# - Idempotent: re-run to update GAIA (and Tau, once the lock is re-pinned).
 # - OFFERS (does not install by default) a llama.cpp router + a default model for
 #   hosts with nothing else to point at; skippable with GAIA_NO_LOCAL=1.
 # - Uninstall: systemctl --user disable --now gaia-gateway llama-server
 #   rm ~/.config/systemd/user/{gaia-gateway,llama-server}.service
-#   rm -rf ~/.gaia ~/tau && rm ~/.local/bin/{piper,whisper-cli}
+#   rm -rf ~/.gaia && rm ~/.local/bin/{piper,whisper-cli}
 #
 # Usage: ./install.sh
-# Env overrides: TAU_REPO TAU_SRC GAIA_DIR BIN_DIR
+# Env overrides: GAIA_DIR BIN_DIR
 set -euo pipefail
 
 LLAMA_VERSION=b10823 # pinned llama.cpp release; bump to update the bundled server
@@ -21,11 +21,7 @@ WHISPER_VERSION=b5130
 # reproducible; bump the commit AND the corresponding checksum together.
 PIPER_VOICES_COMMIT=1162a9173d0ce503555aed757976b7a9912eae4c
 WHISPER_MODEL_COMMIT=5359861c739e955e79d9a303bcbc70fb988958b1
-TAU_REPO="${TAU_REPO:-https://github.com/colbymbrown/tau}"
 GAIA_DIR="${GAIA_DIR:-$HOME/GAIA}"
-# pyproject.toml declares tau-ai via [tool.uv.sources] path = "../tau"; keep the
-# checkout at that sibling location unless the caller knows what they are doing.
-TAU_SRC="${TAU_SRC:-$(cd "$GAIA_DIR/.." && pwd)/tau}"
 BIN_DIR="${BIN_DIR:-$HOME/.local/bin}"
 
 # SHA-256 of every pinned release asset (case-based lookups, not declare -A —
@@ -86,26 +82,19 @@ need git
 need curl
 [ -d "$GAIA_DIR" ] || { echo "GAIA not found at $GAIA_DIR (set GAIA_DIR)" >&2; exit 1; }
 
-echo "==> 1/9 install uv (Python 3.12+ toolchain)"
+echo "==> 1/8 install uv (Python 3.12+ toolchain)"
 if ! command -v uv >/dev/null; then
 	curl -LsSf https://astral.sh/uv/install.sh | sh
 	export PATH="$HOME/.local/bin:$PATH"
 fi
 need uv
 
-echo "==> 2/9 clone or update the Tau fork at $TAU_SRC"
-if [ -d "$TAU_SRC/.git" ]; then
-	git -C "$TAU_SRC" pull --ff-only -q
-else
-	git clone -q "$TAU_REPO" "$TAU_SRC"
-fi
-
-echo "==> 3/9 sync GAIA's Python environment (installs Tau from the checkout)"
+echo "==> 2/8 sync GAIA's Python environment (Tau resolves from the pinned fork ref)"
 (cd "$GAIA_DIR" && uv sync)
 GAIA_PY="$GAIA_DIR/.venv/bin/python"
 [ -x "$GAIA_PY" ] || { echo "uv sync did not create $GAIA_PY" >&2; exit 1; }
 
-echo "==> 4/9 local model server (optional — offer, not default)"
+echo "==> 3/8 local model server (optional — offer, not default)"
 # GAIA works with any OpenAI-compatible server you already run (LM Studio, Ollama,
 # llama.cpp, vLLM) or a cloud provider. Installing a local llama.cpp router plus a
 # ~6 GB model is offered only so a machine with nothing else has a working default.
@@ -211,7 +200,7 @@ EOF
 	fi
 fi
 
-echo "==> 5/9 gateway config (~/.gaia/config.toml)"
+echo "==> 4/8 gateway config (~/.gaia/config.toml)"
 CONFIG=$HOME/.gaia/config.toml
 if [ -s "$CONFIG" ]; then
 	echo "config exists, keeping it"
@@ -280,7 +269,7 @@ EOF
 	fi
 fi
 
-echo "==> 6/9 local voice (optional: piper TTS, whisper.cpp STT)"
+echo "==> 5/8 local voice (optional: piper TTS, whisper.cpp STT)"
 if [ ! -s "$CONFIG" ]; then
 	echo "no config — skipping voice setup"
 else
@@ -385,20 +374,20 @@ PY
 	esac
 fi
 
-echo "==> 7/9 install systemd user service (autostart + restart on crash)"
+echo "==> 7/8 install systemd user service (autostart + restart on crash)"
 need systemctl
 mkdir -p "$HOME/.config/systemd/user"
-sed "s|@GAIA_DIR@|$GAIA_DIR|; s|@TAU_SRC@|$TAU_SRC|; s|@BIN_DIR@|$BIN_DIR|" "$GAIA_DIR/gaia-gateway.service" \
+sed "s|@GAIA_DIR@|$GAIA_DIR|; s|@BIN_DIR@|$BIN_DIR|" "$GAIA_DIR/gaia-gateway.service" \
 	> "$HOME/.config/systemd/user/gaia-gateway.service"
 systemctl --user daemon-reload
 systemctl --user enable --now gaia-gateway.service
 loginctl enable-linger "$USER" 2>/dev/null \
 	|| echo "note: enable-linger needs polkit/root — run 'sudo loginctl enable-linger $USER' once" >&2
 
-echo "==> 8/9 verify"
+echo "==> 8/8 verify"
 (cd "$GAIA_DIR" && uv run python -c "import gaia, tau_coding; print('GAIA', gaia.__version__, 'on Tau', tau_coding.__version__)")
 
-echo "==> 9/9 done"
+echo "==> done"
 echo "GAIA now runs on the Tau fork and as a service:"
 echo "  systemctl --user status gaia-gateway     # state"
 echo "  journalctl --user -u gaia-gateway -f     # logs"

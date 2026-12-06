@@ -18,9 +18,14 @@ dependencies = [
 gaia-gateway = "gaia.__main__:main"
 
 [tool.uv.sources]
-# GAIA runs on the colbymbrown/tau fork. A local checkout is the development
-# default; install.sh stages the fork next to this repo.
-tau-ai = { path = "../tau", editable = true }
+# GAIA runs on the colbymbrown/tau fork. The tau-ai name on PyPI belongs to the
+# unrelated upstream (huggingface/tau), so the fork can never resolve from the
+# registry. Resolve the fork's main branch: uv.lock pins the exact commit, which
+# keeps installs reproducible. Update the pin with:
+#   uv lock --upgrade-package tau-ai
+# To develop Tau itself, put a live editable view over the lock:
+#   uv pip install -e ../tau   # reverts on the next `uv sync`
+tau-ai = { git = "https://github.com/colbymbrown/tau", branch = "main" }
 
 [dependency-groups]
 dev = [
