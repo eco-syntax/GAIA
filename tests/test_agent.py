@@ -178,3 +178,68 @@ def test_config_toml_roundtrip(tmp_path) -> None:
         assert reloaded.matrixUserId == "@gaia-bot:matrix.org"
     finally:
         gaia_config.with_state_dir(prev)
+
+
+def _tau_paths_for(tmp_path):
+    from tau_coding.paths import TauPaths
+
+    home = tmp_path / "agent"
+    return TauPaths(home=home, agents_home=home / "agents")
+
+
+def _catalog_provider(name):
+    from tau_coding.provider_config import provider_config_from_catalog_entry
+
+    return provider_config_from_catalog_entry(name)
+
+
+def _clear_provider_env(monkeypatch) -> None:
+    from tau_coding.provider_catalog import BUILTIN_PROVIDER_CATALOG
+    from tau_coding.provider_config import provider_config_from_catalog_entry
+
+    for entry in BUILTIN_PROVIDER_CATALOG:
+        env_name = getattr(provider_config_from_catalog_entry(entry.name), "api_key_env", None)
+        if env_name:
+            monkeypatch.delenv(env_name, raising=False)
+
+
+def test_model_providers_only_show_logged_in_or_keyless(tmp_path, monkeypatch) -> None:
+    import gaia.setup as setup
+    from tau_coding.credentials import FileCredentialStore, credentials_path
+    from tau_coding.provider_config import ProviderSettings, load_provider_settings
+
+    _clear_provider_env(monkeypatch)
+    paths = _tau_paths_for(tmp_path)
+    settings = ProviderSettings(
+        providers=(_catalog_provider("openai"), _catalog_provider("greenpt"))
+    )
+
+    assert agent._all_provider_names(Config(), settings, paths) == []
+
+    setup.save_api_key("greenpt", "test-key", paths=paths)
+    assert agent._all_provider_names(Config(), load_provider_settings(paths), paths) == [
+        "greenpt"
+    ]
+
+    FileCredentialStore(credentials_path(paths)).delete("greenpt")
+    assert agent._all_provider_names(Config(), load_provider_settings(paths), paths) == []
+
+
+def test_model_providers_show_configured_local_alias_without_login(tmp_path) -> None:
+    from tau_coding.provider_config import ProviderSettings
+
+    cfg = Config(model=ModelSpec(provider="llama.cpp", id="qwen3-8b"))
+    assert agent._all_provider_names(
+        cfg, ProviderSettings(providers=()), _tau_paths_for(tmp_path)
+    ) == ["llama.cpp"]
+
+
+def test_model_providers_show_env_credential(tmp_path, monkeypatch) -> None:
+    from tau_coding.provider_config import ProviderSettings
+
+    _clear_provider_env(monkeypatch)
+    monkeypatch.setenv("OPENAI_API_KEY", "from-env")
+    settings = ProviderSettings(providers=(_catalog_provider("openai"),))
+    assert agent._all_provider_names(Config(), settings, _tau_paths_for(tmp_path)) == [
+        "openai"
+    ]

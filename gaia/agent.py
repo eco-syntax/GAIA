@@ -18,12 +18,14 @@ from pathlib import Path
 
 from tau_agent.messages import AssistantMessage
 from tau_agent.tools import AgentTool, AgentToolResult
+from tau_coding.credentials import FileCredentialStore, credentials_path
 from tau_coding.paths import TauPaths
 from tau_coding.provider_config import (
     OpenAICompatibleProviderConfig,
     ProviderConfig,
     ProviderSettings,
     load_provider_settings,
+    provider_has_usable_credentials,
 )
 from tau_coding.provider_runtime import create_model_provider
 from tau_coding.resources import TauResourcePaths
@@ -186,11 +188,43 @@ def resolve_model(config: Config, settings: ProviderSettings, spec: ModelSpec | 
     )
 
 
-def _all_provider_names(config: Config, settings: ProviderSettings) -> list[str]:
-    names = {provider.name for provider in settings.providers}
+def _provider_is_usable(provider: ProviderConfig, store: FileCredentialStore) -> bool:
+    """Return whether a provider can be selected without another login step."""
+    if getattr(provider, "require_api_key", True) is False:
+        return True
+    return provider_has_usable_credentials(provider, credential_reader=store)
+
+
+def _all_provider_names(
+    config: Config,
+    settings: ProviderSettings,
+    paths: TauPaths | None = None,
+) -> list[str]:
+    """Return providers that are logged in, keyless, or explicitly configured.
+
+    A fresh Tau state loads the full built-in catalog into ``settings``. Filter
+    it here so ``/model`` only advertises providers GAIA can actually call. Local
+    keyless aliases (llama.cpp, LM Studio, Ollama, ...) remain visible when the
+    GAIA config selects one.
+    """
+    resolved_paths = paths or _tau_paths()
+    store = FileCredentialStore(credentials_path(resolved_paths))
+    names: set[str] = set()
+    for provider in settings.providers:
+        if _provider_is_usable(provider, store):
+            names.add(provider.name)
     for spec in (config.model, config.planModel, config.actModel):
-        if spec is not None:
+        if spec is None:
+            continue
+        if spec.provider in _LOCAL_ALIASES:
             names.add(spec.provider)
+            continue
+        try:
+            provider = settings.get_provider(spec.provider)
+        except Exception:  # noqa: BLE001 - unknown configured providers are not selectable
+            continue
+        if _provider_is_usable(provider, store):
+            names.add(provider.name)
     return sorted(names)
 
 

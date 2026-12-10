@@ -4,14 +4,18 @@
 # - GAIA depends on the colbymbrown/tau fork (the Python Pi-style harness); uv
 #   resolves it from the git ref pinned in uv.lock — no Tau checkout needed.
 # - Idempotent: re-run to update GAIA (and Tau, once the lock is re-pinned).
-# - OFFERS (does not install by default) a llama.cpp router + a default model for
-#   hosts with nothing else to point at; skippable with GAIA_NO_LOCAL=1.
+# - OFFERS provider API-key logins through Tau's own credential store, so cloud
+#   setup does not require starting Tau and running /login first.
+# - OFFERS (does not install by default) a llama.cpp router plus GGUF model
+#   checkpoints for hosts with nothing else to point at; skippable with
+#   GAIA_NO_LOCAL=1. Set GAIA_LLAMA_MODEL=owner/repo[:quant] to choose a
+#   checkpoint non-interactively.
 # - Uninstall: systemctl --user disable --now gaia-gateway llama-server
 #   rm ~/.config/systemd/user/{gaia-gateway,llama-server}.service
 #   rm -rf ~/.gaia && rm ~/.local/bin/{piper,whisper-cli}
 #
 # Usage: ./install.sh
-# Env overrides: GAIA_DIR BIN_DIR
+# Env overrides: GAIA_DIR BIN_DIR GAIA_NO_LOCAL GAIA_LLAMA_MODEL
 set -euo pipefail
 
 LLAMA_VERSION=b10823 # pinned llama.cpp release; bump to update the bundled server
@@ -23,6 +27,7 @@ PIPER_VOICES_COMMIT=1162a9173d0ce503555aed757976b7a9912eae4c
 WHISPER_MODEL_COMMIT=5359861c739e955e79d9a303bcbc70fb988958b1
 GAIA_DIR="${GAIA_DIR:-$HOME/GAIA}"
 BIN_DIR="${BIN_DIR:-$HOME/.local/bin}"
+DEFAULT_LLAMA_MODEL=unsloth/Qwen3.5-9B-GGUF:Q4_K_M
 
 # SHA-256 of every pinned release asset (case-based lookups, not declare -A —
 # macOS ships bash 3.2). A moved/changed asset fails the install.
@@ -78,6 +83,148 @@ verify_sha256() {
 
 need() { command -v "$1" >/dev/null || { echo "missing dependency: $1" >&2; exit 1; }; }
 
+llama_router_base() {
+	local base=${1%/}
+	case "$base" in */v1) base=${base%/v1} ;; esac
+	local props
+	props=$(curl -s --max-time 2 "$base/props" 2>/dev/null) || return 1
+	printf '%s' "$props" | grep -q '"role"[[:space:]]*:[[:space:]]*"router"' || return 1
+	printf '%s\n' "$base"
+}
+
+# llama_model_field BASE NAME QUANT FIELD — read one model id or readiness state.
+llama_model_field() {
+	local base=$1 name=$2 quant=$3 field=$4
+	curl -s --max-time 5 "$base/models" 2>/dev/null | "$GAIA_PY" -c '
+import json, sys
+
+name, quant, field = tuple(value.casefold() for value in sys.argv[1:3]) + (sys.argv[3],)
+try:
+    payload = json.load(sys.stdin)
+except Exception:
+    raise SystemExit(1)
+items = payload.get("data") if isinstance(payload, dict) else payload
+if not isinstance(items, list):
+    raise SystemExit(1)
+
+def matching(require_quant: bool) -> list[dict]:
+    found = []
+    for item in items:
+        if not isinstance(item, dict) or not isinstance(item.get("id"), str):
+            continue
+        model_id = item["id"].casefold()
+        if name and name not in model_id:
+            continue
+        if require_quant and quant and quant not in model_id:
+            continue
+        found.append(item)
+    return found
+
+matches = matching(require_quant=True)
+if not matches and quant:
+    matches = matching(require_quant=False)
+if not matches:
+    raise SystemExit(1)
+item = matches[0]
+status = item.get("status")
+value = status.get("value") if isinstance(status, dict) else None
+if field == "id":
+    print(item["id"])
+elif field == "state":
+    print(value or "")
+elif field == "ready":
+    raise SystemExit(0 if value in {"loaded", "sleeping"} else 1)
+' "$name" "$quant" "$field"
+}
+
+llama_first_model_id() {
+	curl -s --max-time 5 "$1/models" 2>/dev/null | "$GAIA_PY" -c '
+import json, sys
+try:
+    payload = json.load(sys.stdin)
+except Exception:
+    raise SystemExit(1)
+items = payload.get("data") if isinstance(payload, dict) else payload
+if not isinstance(items, list):
+    raise SystemExit(1)
+for item in items:
+    if isinstance(item, dict) and isinstance(item.get("id"), str) and item["id"]:
+        print(item["id"])
+        break
+'
+}
+
+# download_llama_model BASE OWNER/REPO[:QUANT] — ask the router to download and
+# load one checkpoint. Sets DOWNLOADED_MODEL to the exact server-reported id.
+download_llama_model() {
+	local base=$1 repo=$2
+	local repo_name=${repo%%:*}
+	repo_name=${repo_name##*/}
+	local quant=""
+	case "$repo" in *:*) quant=${repo##*:} ;; esac
+	case "$repo" in
+		*/*) ;;
+		*) echo "model must look like owner/repository[:quantization]" >&2; return 1 ;;
+	esac
+	case "$repo" in
+		*[!A-Za-z0-9._:/-]*) echo "model contains unsupported characters: $repo" >&2; return 1 ;;
+	esac
+
+	DOWNLOADED_MODEL=$(llama_model_field "$base" "$repo_name" "$quant" id) || DOWNLOADED_MODEL=""
+	if [ -n "$DOWNLOADED_MODEL" ]; then
+		echo "checkpoint already present: $DOWNLOADED_MODEL"
+	else
+		local body code
+		body=$(mktemp)
+		echo "requesting server-side download of $repo (this can take a while)"
+		code=$(curl -sS -o "$body" -w '%{http_code}' --max-time 30 -X POST "$base/models" \
+			-H 'Content-Type: application/json' --data-binary "{\"model\":\"$repo\"}" || echo 000)
+		case "$code" in
+			2*|400) ;;
+			*)
+				echo "router rejected the download (HTTP $code): $(head -c 500 "$body")" >&2
+				echo "if this repository is gated, accept its terms and give llama-server an HF_TOKEN" >&2
+				rm -f "$body"
+				return 1
+				;;
+		esac
+		rm -f "$body"
+	fi
+
+	# A new model may appear immediately with status "downloading"; wait until
+	# the server finishes before asking it to load the checkpoint.
+	local state i
+	for i in $(seq 1 7200); do
+		state=$(llama_model_field "$base" "$repo_name" "$quant" state) || state=""
+		case "$state" in
+			downloading|"") ;;
+			*) break ;;
+		esac
+		[ "$i" = 7200 ] && { echo "model download timed out" >&2; return 1; }
+		sleep 2
+	done
+	if [ "$state" = "failed" ]; then
+		echo "llama.cpp reported that the download failed; see journalctl --user -u llama-server" >&2
+		return 1
+	fi
+	DOWNLOADED_MODEL=$(llama_model_field "$base" "$repo_name" "$quant" id) || DOWNLOADED_MODEL=""
+	[ -n "$DOWNLOADED_MODEL" ] || { echo "download finished but the router reported no matching model id" >&2; return 1; }
+	echo "checkpoint downloaded: $DOWNLOADED_MODEL"
+
+	curl -sf -X POST "$base/models/load" -H 'Content-Type: application/json' \
+		--data-binary "{\"model\":\"$DOWNLOADED_MODEL\"}" >/dev/null 2>&1 || true
+	local i
+	for i in $(seq 1 300); do
+		if llama_model_field "$base" "$DOWNLOADED_MODEL" "" ready; then
+			echo "model loaded: $DOWNLOADED_MODEL"
+			return 0
+		fi
+		[ "$i" = 300 ] && { echo "download complete, but the model did not load (see journalctl --user -u llama-server)" >&2; return 0; }
+		sleep 1
+	done
+	return 0
+}
+
 need git
 need curl
 [ -d "$GAIA_DIR" ] || { echo "GAIA not found at $GAIA_DIR (set GAIA_DIR)" >&2; exit 1; }
@@ -94,11 +241,13 @@ echo "==> 2/8 sync GAIA's Python environment (Tau resolves from the pinned fork 
 GAIA_PY="$GAIA_DIR/.venv/bin/python"
 [ -x "$GAIA_PY" ] || { echo "uv sync did not create $GAIA_PY" >&2; exit 1; }
 
-echo "==> 3/8 local model server (optional — offer, not default)"
+echo "==> 3/8 local model server and llama.cpp checkpoints (optional — offer, not default)"
 # GAIA works with any OpenAI-compatible server you already run (LM Studio, Ollama,
-# llama.cpp, vLLM) or a cloud provider. Installing a local llama.cpp router plus a
-# ~6 GB model is offered only so a machine with nothing else has a working default.
+# llama.cpp, vLLM) or a cloud provider. Installing a local llama.cpp router and
+# downloading optional GGUF checkpoints is offered only so a machine with nothing
+# else has a working default without opening Tau first.
 LOCAL_MODEL=""
+LLAMA_ROUTER=""
 if [ -n "${GAIA_NO_LOCAL:-}" ]; then
 	echo "GAIA_NO_LOCAL set — skipping llama.cpp router and model download"
 elif [ -x "$HOME/.gaia/agent/llama/bin/llama-server" ]; then
@@ -106,8 +255,15 @@ elif [ -x "$HOME/.gaia/agent/llama/bin/llama-server" ]; then
 	LLAMA_BIN=$LLAMA_DIR/bin/llama-server
 	echo "llama.cpp router already installed: $LLAMA_BIN"
 	if curl -s -o /dev/null -w '' --max-time 2 http://127.0.0.1:8080/health 2>/dev/null; then
-		LOCAL_MODEL=$(curl -s http://127.0.0.1:8080/models | grep -o '"id":"[^"]*"' | head -1 | cut -d'"' -f4)
-		[ -n "$LOCAL_MODEL" ] && echo "router is up; loaded models: $LOCAL_MODEL"
+		LLAMA_ROUTER=$(llama_router_base http://127.0.0.1:8080) || LLAMA_ROUTER=""
+		if [ -n "$LLAMA_ROUTER" ]; then
+			LOCAL_MODEL=$(llama_first_model_id "$LLAMA_ROUTER") || LOCAL_MODEL=""
+			[ -n "$LOCAL_MODEL" ] && echo "router is up; available models: $LOCAL_MODEL"
+		else
+			echo "router is up but does not expose llama.cpp router management; use /model for its models"
+		fi
+	else
+		echo "router is installed but not running; start it with: systemctl --user start llama-server"
 	fi
 else
 	EXISTING=""
@@ -118,8 +274,12 @@ else
 	if [ -n "$EXISTING" ]; then
 		echo "found an existing model server at $EXISTING — GAIA will use it; no llama.cpp install needed"
 		echo "  (point the config at one of its models, or pick one in chat with /model)"
+		LLAMA_ROUTER=$(llama_router_base "$EXISTING") || LLAMA_ROUTER=""
+		if [ -n "$LLAMA_ROUTER" ]; then
+			LOCAL_MODEL=$(llama_first_model_id "$LLAMA_ROUTER") || LOCAL_MODEL=""
+		fi
 	else
-		printf "Install a local llama.cpp router + Qwen3.5-9B model (~5.7 GB, runs on CPU, no GPU needed)? [y/N] "
+		printf "Install a local llama.cpp router (runs on CPU, no GPU needed)? [y/N] "
 		if [ -t 0 ]; then read -r -n 1 yn; echo; else yn="n"; fi
 		case "$yn" in
 		[yY])
@@ -172,31 +332,47 @@ EOF
 				[ "$i" = 60 ] && { echo "llama-server did not become healthy — journalctl --user -u llama-server" >&2; exit 1; }
 				sleep 1
 			done
-
-			MODEL_REPO=unsloth/Qwen3.5-9B-GGUF:Q4_K_M
-			if curl -s http://127.0.0.1:8080/models | grep -q "Qwen3.5-9B"; then
-				echo "Qwen3.5-9B already present on the router"
-			else
-				echo "downloading $MODEL_REPO (one-time, ~6 GB — router shows progress in its log)"
-				curl -sf -X POST http://127.0.0.1:8080/models -d "{\"model\":\"$MODEL_REPO\"}"
-				for i in $(seq 1 3600); do
-					curl -s http://127.0.0.1:8080/models | grep -q "Qwen3.5-9B" && break
-					[ "$i" = 3600 ] && { echo "model download timed out" >&2; exit 1; }
-					sleep 2
-				done
-			fi
-			LOCAL_MODEL=$(curl -s http://127.0.0.1:8080/models | grep -o '"id":"[^"]*Qwen3.5-9B[^"]*"' | head -1 | cut -d'"' -f4)
-			curl -sf -X POST http://127.0.0.1:8080/models/load -d "{\"model\":\"$LOCAL_MODEL\"}" || true
-			for i in $(seq 1 300); do
-				curl -s http://127.0.0.1:8080/models | grep -q '"loaded"' && { echo "model loaded: $LOCAL_MODEL"; break; }
-				[ "$i" = 300 ] && { echo "model load timed out" >&2; exit 1; }
-				sleep 1
-			done
+			LLAMA_ROUTER=$(llama_router_base http://127.0.0.1:8080) || LLAMA_ROUTER=""
 			;;
 		*)
 			echo "skipped — point GAIA at your own model server or pick one in chat with /model"
 			;;
 		esac
+	fi
+fi
+
+# Download one or more GGUF checkpoints through llama.cpp's router API. This is
+# the same server-side download Tau's /local flow uses; the router owns the
+# files, so GAIA never guesses Hugging Face filenames or writes model bytes.
+if [ -n "${LLAMA_ROUTER:-}" ]; then
+	if [ -n "${GAIA_LLAMA_MODEL:-}" ]; then
+		if [ "$GAIA_LLAMA_MODEL" = "none" ]; then
+			echo "GAIA_LLAMA_MODEL=none — skipping model checkpoint download"
+		elif download_llama_model "$LLAMA_ROUTER" "$GAIA_LLAMA_MODEL"; then
+			LOCAL_MODEL=$DOWNLOADED_MODEL
+		else
+			echo "warning: could not download GAIA_LLAMA_MODEL=$GAIA_LLAMA_MODEL" >&2
+		fi
+	elif [ -t 0 ]; then
+		if [ -n "$LOCAL_MODEL" ]; then
+			printf "Download another GGUF checkpoint into the router? [y/N] "
+			read -r -n 1 yn; echo
+			case "$yn" in [yY]*) MODEL_REPO="" ;; *) MODEL_REPO="none" ;; esac
+		else
+			MODEL_REPO=$DEFAULT_LLAMA_MODEL
+		fi
+		if [ "$MODEL_REPO" != "none" ]; then
+			printf "GGUF checkpoint (owner/repo[:quant], Enter for %s, 'none' to skip): " "$MODEL_REPO"
+			read -r repo
+			repo=${repo:-$MODEL_REPO}
+			if [ "$repo" = "none" ]; then
+				echo "skipping model checkpoint download"
+			elif download_llama_model "$LLAMA_ROUTER" "$repo"; then
+				LOCAL_MODEL=$DOWNLOADED_MODEL
+			else
+				echo "warning: could not download $repo; continuing without changing the default model" >&2
+			fi
+		fi
 	fi
 fi
 
@@ -374,6 +550,15 @@ PY
 	esac
 fi
 
+echo "==> 6/8 provider login (optional — API keys stay in ~/.gaia/agent)"
+if [ -t 0 ]; then
+	(cd "$GAIA_DIR" && "$GAIA_PY" -m gaia.setup) \
+		|| echo "warning: provider setup did not complete; you can run it again with ./install.sh" >&2
+else
+	echo "non-interactive install — skipping provider login"
+	echo "  set the provider's API-key environment variable, or re-run ./install.sh in a terminal"
+fi
+
 echo "==> 7/8 install systemd user service (autostart + restart on crash)"
 need systemctl
 mkdir -p "$HOME/.config/systemd/user"
@@ -395,8 +580,10 @@ if [ -n "$LOCAL_MODEL" ]; then
 	echo "local model: llama.cpp router on http://127.0.0.1:8080 (curl http://127.0.0.1:8080/models for ids)"
 else
 	echo "no local model server installed — pick a model in chat with /model (any OpenAI-compatible"
-	echo "endpoint or cloud provider works; see README \"Model Setup\")"
+	echo "endpoint or cloud provider works; see README \"Choose a model\")"
 fi
-echo "Tau config + credentials live in ~/.gaia/agent; the agent's working root is ~/gaia-workspace"
+echo "Tau config, provider credentials, and model preferences live in ~/.gaia/agent; re-run"
+echo "./install.sh to add a provider login or another GGUF checkpoint. The agent's working root is"
+echo "~/gaia-workspace"
 echo "(set \"workspace\" in ~/.gaia/config.toml to change it). GAIA does not sandbox itself — for"
 echo "containment, run the whole process in a container, VM, or dedicated user account (docs/security.md)."

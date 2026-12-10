@@ -251,7 +251,11 @@ class Gateway:
             if data:
                 rows.append([InlineButton(text=provider, callback_data=data)])
         rows.append([InlineButton(text="✖ Cancel", callback_data="cancel")])
-        body = "Choose a provider:" if providers else "No providers in the model catalog yet."
+        body = (
+            "Choose a provider:"
+            if providers
+            else "No providers are logged in yet — run ./install.sh, or use Tau /login for OAuth."
+        )
         return f"Current model: {await self.chats.current_model()}\n\n{body}", rows
 
     async def _model_menu(self, provider: str, page: int) -> tuple[str, list[list[InlineButton]]]:
