@@ -758,8 +758,8 @@ wheels = [
 
 [[package]]
 name = "tau-ai"
-version = "0.4.11"
-source = { git = "https://github.com/colbymbrown/tau?branch=main#609b82db12088a605d202b9eba3104747fc6997c" }
+version = "0.4.13"
+source = { git = "https://github.com/colbymbrown/tau?branch=main#e8844d478447871b68ed2a081c24065ca0ae4953" }
 dependencies = [
     { name = "anyio" },
     { name = "httpx", extra = ["socks"] },
