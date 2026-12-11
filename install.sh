@@ -496,8 +496,13 @@ else
 		fi
 		PIPER_VOICE=$HOME/.gaia/voices/en_US-lessac-medium.onnx
 
-		if command -v whisper-cli >/dev/null || command -v whisper >/dev/null; then
-			echo "whisper: already installed"
+		if [ -x "$HOME/.gaia/whisper/whisper-cli" ]; then
+			# Re-link on every run: an older gateway install may have left a stale
+			# wrapper (e.g. pointing at ~/.pi-gateway) that exits 127.
+			ln -sf "$HOME/.gaia/whisper/whisper-cli" "$BIN_DIR/whisper-cli"
+			echo "whisper: already installed (relinked $BIN_DIR/whisper-cli)"
+		elif command -v whisper-cli >/dev/null || command -v whisper >/dev/null; then
+			echo "whisper: already installed ($(command -v whisper-cli || command -v whisper))"
 		else
 			case "$(uname -s)/$(uname -m)" in
 				Linux/x86_64) wb=whisper-bin-ubuntu-x64.tar.gz ;;

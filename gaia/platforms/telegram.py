@@ -63,7 +63,7 @@ async def _get_file_bytes(token: str, file_id: str) -> bytes:
             )
         if response.status_code < 200 or response.status_code >= 300:
             raise HttpError(f"telegram file download: {response.status_code}", status=response.status_code)
-        buf, _ = read_limited(response, MAX_BODY_BYTES)
+        buf, _ = await read_limited(response, MAX_BODY_BYTES)
         return buf
 
     return await retry("telegram file download", once)

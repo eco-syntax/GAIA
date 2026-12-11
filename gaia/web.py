@@ -231,7 +231,7 @@ def web_tools(on_access=None) -> list[AgentTool]:
         try:
             if response.status_code < 200 or response.status_code >= 300:
                 return AgentToolResult(content=[TextContent(text=f"HTTP {response.status_code} fetching {raw_url}")])
-            buf, truncated = read_limited(response, MAX_BODY_BYTES)
+            buf, truncated = await read_limited(response, MAX_BODY_BYTES)
         except Exception as exc:  # noqa: BLE001
             return AgentToolResult(content=[TextContent(text=f"Cannot fetch {raw_url}: {exc}")])
         finally:
