@@ -246,6 +246,7 @@ echo "==> 3/8 local model server and llama.cpp checkpoints (optional — offer, 
 # llama.cpp, vLLM) or a cloud provider. Installing a local llama.cpp router and
 # downloading optional GGUF checkpoints is offered only so a machine with nothing
 # else has a working default without opening Tau first.
+setup_local_models() {
 LOCAL_MODEL=""
 LLAMA_ROUTER=""
 if [ -n "${GAIA_NO_LOCAL:-}" ]; then
@@ -375,6 +376,8 @@ if [ -n "${LLAMA_ROUTER:-}" ]; then
 		fi
 	fi
 fi
+}
+setup_local_models
 
 echo "==> 4/8 gateway config (~/.gaia/config.toml)"
 CONFIG=$HOME/.gaia/config.toml
@@ -555,10 +558,22 @@ PY
 	esac
 fi
 
-echo "==> 6/8 provider login (optional — API keys stay in ~/.gaia/agent)"
+echo "==> 6/8 provider setup (optional — credentials stay in ~/.gaia/agent)"
 if [ -t 0 ]; then
-	(cd "$GAIA_DIR" && "$GAIA_PY" -m gaia.setup) \
-		|| echo "warning: provider setup did not complete; you can run it again with ./install.sh" >&2
+	setup_status=0
+	(cd "$GAIA_DIR" && "$GAIA_PY" -m gaia.setup) || setup_status=$?
+	case "$setup_status" in
+	0) ;;
+	10)
+		setup_local_models
+		if [ -n "$LOCAL_MODEL" ]; then
+			(cd "$GAIA_DIR" && "$GAIA_PY" -c 'import sys; from gaia.setup import save_local_model; save_local_model(sys.argv[1]); print(f"GAIA default model: llama.cpp/{sys.argv[1]}")' "$LOCAL_MODEL")
+		else
+			echo "warning: local model download did not complete; default model unchanged" >&2
+		fi
+		;;
+	*) echo "warning: provider setup did not complete; you can run it again with ./install.sh" >&2 ;;
+	esac
 else
 	echo "non-interactive install — skipping provider login"
 	echo "  set the provider's API-key environment variable, or re-run ./install.sh in a terminal"

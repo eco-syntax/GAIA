@@ -64,9 +64,9 @@ cd ~/GAIA
 ./install.sh
 ```
 
-`install.sh` installs `uv`, builds the virtualenv with the pinned Tau fork (resolved from `uv.lock` — no Tau checkout needed), and writes `~/.gaia/config.toml` — prompting for your chat platform (Matrix by default, Telegram as an alternative). It can also save API keys for any Tau built-in provider (using Tau's own `~/.gaia/agent/credentials.json` store) and choose GAIA's default model, so cloud setup no longer starts with launching Tau and typing `/login`. It then installs a systemd **user service** so the gateway starts on login and restarts on crash.
+`install.sh` installs `uv`, builds the virtualenv with the pinned Tau fork (resolved from `uv.lock` — no Tau checkout needed), and writes `~/.gaia/config.toml` — prompting for your chat platform (Matrix by default, Telegram as an alternative). Run it to set up a featured cloud provider (GreenPT, Viro AI, and any providers later marked `featured` in Tau), a custom OpenAI-compatible server, or a bundled llama.cpp model. Provider credentials always go to GAIA's `~/.gaia/agent/credentials.json`; **do not use standalone Tau `/login`**, which writes to the separate `~/.tau` state directory. It then installs a systemd **user service** so the gateway starts on login and restarts on crash.
 
-It does **not** require a model server, but if the machine has nothing else it *offers* to install a llama.cpp router and download a GGUF checkpoint — the CPU-friendly [Qwen3.5-9B](https://huggingface.co/unsloth/Qwen3.5-9B-GGUF) by default, or any `owner/repository[:quantization]` you enter. If it detects LM Studio, Ollama, or a llama.cpp router already running, it uses that instead and can still download extra checkpoints through the router. Set `GAIA_NO_LOCAL=1` to skip local model setup entirely, or `GAIA_LLAMA_MODEL=owner/repo[:quant]` (or `none`) to choose the checkpoint non-interactively.
+It does **not** require a model server, but if the machine has nothing else it *offers* to install a llama.cpp router and download a GGUF checkpoint — the CPU-friendly [Qwen3.5-9B](https://huggingface.co/unsloth/Qwen3.5-9B-GGUF) by default, or any `owner/repository[:quantization]` you enter. If it detects LM Studio, Ollama, or a llama.cpp router already running, it uses that instead and can still download extra checkpoints through the router. You can also choose the bundled llama.cpp option during provider setup. Set `GAIA_NO_LOCAL=1` to skip local model setup entirely, or `GAIA_LLAMA_MODEL=owner/repo[:quant]` (or `none`) to choose the checkpoint non-interactively.
 
 Once it is up, message the bot in the chat you allow-listed and send `/status`. Model not right? Pick one any time in chat with `/model`.
 
@@ -107,9 +107,9 @@ Pick or switch the model any time in chat with `/model`, or set `[model]` in `~/
   provider = "llama.cpp"
   id = "Qwen3.5-9B-Q4_K_M"
   ```
-- **A cloud provider login**: `install.sh` stores an API key for any built-in provider and can set its default model as GAIA's. OAuth-only subscriptions (for example OpenAI Codex or GitHub Copilot) still use Tau's `/login` flow.
+- **A cloud provider login**: `install.sh` stores an API key for a featured provider and can set its default model as GAIA's. Always rerun `./install.sh` to add logins; standalone Tau uses a different state directory.
 - **A server you already run** (LM Studio, Ollama, vLLM, …): set `provider` and `id` under `[model]` in `~/.gaia/config.toml` (or pick via `/model`), and set the base URL env var if it is not on the provider's default port (`LM_STUDIO_BASE_URL`, `OLLAMA_BASE_URL`, `LLAMA_BASE_URL`, …).
-- **Anything OpenAI-compatible**: register it as a provider in `~/.gaia/agent/catalog.toml`; it then appears in `/model` alongside the built-ins.
+- **Anything OpenAI-compatible**: choose **Custom OpenAI-compatible server** in `install.sh` and enter its base URL, model id, and optional API key. GAIA saves it as the `custom` provider in `~/.gaia/agent/catalog.toml`; rerunning setup replaces that one custom entry.
 
 ---
 
@@ -177,7 +177,7 @@ Every enabled platform requires a **non-empty allow-list** — GAIA refuses to s
 
 ### Providers and models (`~/.gaia/agent/`)
 
-Model routing is owned by Tau. `/model` reads and writes `~/.gaia/config.toml` and Tau's provider settings under `~/.gaia/agent/`, and any custom OpenAI-compatible provider you register in `~/.gaia/agent/catalog.toml` shows up in `/model` automatically. `/model` lists only providers GAIA can actually call: those with a saved credential or `*_API_KEY` environment variable, plus keyless local aliases selected in `config.toml`. Provider API keys saved by `install.sh` live in `~/.gaia/agent/credentials.json`; provider preferences and the durable default model live alongside them in `~/.gaia/agent/providers.json`. For a manual install, run `.venv/bin/python -m gaia.setup` to save an API key and pick a default model.
+Model routing is owned by Tau. `/model` reads and writes `~/.gaia/config.toml` and Tau's provider settings under `~/.gaia/agent/`, and any custom OpenAI-compatible provider you register in `~/.gaia/agent/catalog.toml` shows up in `/model` automatically. `/model` lists featured built-in providers GAIA can actually call (saved credential or `*_API_KEY` environment variable), plus configured custom providers and keyless local aliases selected in `config.toml`. Provider API keys saved by `install.sh` live in `~/.gaia/agent/credentials.json`; provider preferences and the durable default model live alongside them in `~/.gaia/agent/providers.json`. Rerun `./install.sh` to add a provider login or configure another custom/local model; it owns this setup flow.
 
 ---
 

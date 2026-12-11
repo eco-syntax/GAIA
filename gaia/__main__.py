@@ -177,17 +177,29 @@ class Gateway:
                 print(f"tts failed, sending text: {err}")
         await platform.send_text(ref, text)
 
+    async def _report_turn_error(self, ref: ChatRef, err: BaseException) -> None:
+        """Best-effort: tell the chat an enqueued turn failed, so it is never silent."""
+        try:
+            await self.deliver(ref, f"Error: request failed — {_describe_error(err)}. Please resend.")
+        except Exception:  # noqa: BLE001
+            pass
+
     async def _inject_context(self, ref: ChatRef, content: str) -> None:
         session = await self.chats.get(ref)
         session.queue_steering_message(content, custom_type="scheduled_task")
 
     # -- per-chat serialization ---------------------------------------------
-    def _enqueue(self, chat_id: str, task) -> None:
+    def _enqueue(self, chat_id: str, task, on_error=None) -> None:
         async def runner() -> None:
             try:
                 await task()
             except Exception as err:  # noqa: BLE001
                 print("turn failed:", err)
+                if on_error is not None:
+                    try:
+                        await on_error(err)
+                    except Exception:  # noqa: BLE001
+                        pass
 
         previous = self.chains.get(chat_id)
         if previous is not None and not previous.done():
@@ -254,7 +266,11 @@ class Gateway:
         body = (
             "Choose a provider:"
             if providers
-            else "No providers are logged in yet — run ./install.sh, or use Tau /login for OAuth."
+            else (
+                "No providers are configured for GAIA. Run ./install.sh to log in to a featured cloud "
+                "provider, a custom OpenAI-compatible server, or download a model with bundled llama.cpp. "
+                "Do not use standalone Tau /login — it writes to ~/.tau instead of GAIA's ~/.gaia/agent."
+            )
         )
         return f"Current model: {await self.chats.current_model()}\n\n{body}", rows
 
@@ -353,6 +369,7 @@ class Gateway:
                 self._enqueue(
                     chat_id,
                     lambda: self._handle_callback(message.ref, message.callback),
+                    on_error=lambda err: self._report_turn_error(message.ref, err),
                 )
                 return
             prompt = message.text or ""
@@ -399,6 +416,7 @@ class Gateway:
             self._enqueue(
                 chat_id,
                 lambda: self.handle_message(message, prompt, bool(message.voiceFileId)),
+                on_error=lambda err: self._report_turn_error(message.ref, err),
             )
         except Exception as err:  # noqa: BLE001
             print("message handling failed:", err)
@@ -603,19 +621,25 @@ class Gateway:
             await platform.send_text(ref, "\n".join(lines))
             return
 
-        session = await self.chats.get(ref)
-        warning = self.chats.take_warning(ref)
-        if warning:
-            await platform.send_text(ref, f"⚠️ {warning}")
-
-        async def abort():
-            session.cancel()
-
-        self.active_turns[chat_id] = abort
+        # Start typing before the (possibly slow) session build so the chat shows
+        # life while the provider resolves, and so a build failure is never silent.
         stop_typing = self.start_typing(platform, ref)
         pending_tools: dict[str, str] = {}
 
         try:
+            try:
+                session = await self.chats.get(ref)
+            except Exception as err:  # noqa: BLE001 - surface build failures instead of going silent
+                await platform.send_text(ref, f"Error: could not start the agent — {_describe_error(err)}")
+                return
+            warning = self.chats.take_warning(ref)
+            if warning:
+                await platform.send_text(ref, f"⚠️ {warning}")
+
+            async def abort():
+                session.cancel()
+
+            self.active_turns[chat_id] = abort
             before = len(session.messages)
             async for event in session.prompt(prompt):
                 kind = getattr(event, "type", "")

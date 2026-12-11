@@ -17,9 +17,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from tau_agent.messages import AssistantMessage
+from tau_agent.session import SessionJsonlError
 from tau_agent.tools import AgentTool, AgentToolResult
 from tau_coding.credentials import FileCredentialStore, credentials_path
 from tau_coding.paths import TauPaths
+from tau_coding.provider_catalog import builtin_provider_entry, featured_provider_entries
 from tau_coding.provider_config import (
     OpenAICompatibleProviderConfig,
     ProviderConfig,
@@ -188,6 +190,15 @@ def resolve_model(config: Config, settings: ProviderSettings, spec: ModelSpec | 
     )
 
 
+def _credential_store(paths: TauPaths | None = None) -> FileCredentialStore:
+    """The Tau credential store GAIA reads and writes (``~/.gaia/agent``).
+
+    ``/model`` filtering and the running session must use the same store, or
+    they disagree about which providers are logged in.
+    """
+    return FileCredentialStore(credentials_path(paths or _tau_paths()))
+
+
 def _provider_is_usable(provider: ProviderConfig, store: FileCredentialStore) -> bool:
     """Return whether a provider can be selected without another login step."""
     if getattr(provider, "require_api_key", True) is False:
@@ -202,15 +213,16 @@ def _all_provider_names(
 ) -> list[str]:
     """Return providers that are logged in, keyless, or explicitly configured.
 
-    A fresh Tau state loads the full built-in catalog into ``settings``. Filter
-    it here so ``/model`` only advertises providers GAIA can actually call. Local
-    keyless aliases (llama.cpp, LM Studio, Ollama, ...) remain visible when the
-    GAIA config selects one.
+    A fresh Tau state loads the full built-in catalog into ``settings``. Only
+    featured built-ins are advertised, alongside configured custom providers and
+    keyless local aliases selected in the GAIA config.
     """
-    resolved_paths = paths or _tau_paths()
-    store = FileCredentialStore(credentials_path(resolved_paths))
+    store = _credential_store(paths)
+    featured = {entry.name for entry in featured_provider_entries()}
     names: set[str] = set()
     for provider in settings.providers:
+        if provider.name not in featured and builtin_provider_entry(provider.name) is not None:
+            continue
         if _provider_is_usable(provider, store):
             names.add(provider.name)
     for spec in (config.model, config.planModel, config.actModel):
@@ -218,6 +230,8 @@ def _all_provider_names(
             continue
         if spec.provider in _LOCAL_ALIASES:
             names.add(spec.provider)
+            continue
+        if spec.provider not in featured and builtin_provider_entry(spec.provider) is not None:
             continue
         try:
             provider = settings.get_provider(spec.provider)
@@ -290,11 +304,16 @@ def _workspace(config: Config) -> Path:
     return workspace_dir(config.workspace)
 
 
-def _session_file(chat: str) -> Path:
+def _session_file(chat: str, *, resume: bool = True) -> Path:
+    """Path to the chat's session JSONL: the newest existing one, or a fresh path.
+
+    ``resume=False`` always returns a new path, used to escape a session file
+    this Tau cannot read (e.g. history written by the old TypeScript gateway).
+    """
     directory = Path(state_dir) / "sessions" / chat
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     existing = sorted(directory.glob("*.jsonl"), key=lambda p: p.stat().st_mtime)
-    if existing:
+    if resume and existing:
         return existing[-1]
     return directory / f"{uuid.uuid4().hex}.jsonl"
 
@@ -366,6 +385,7 @@ async def _build_session(
         resolved.provider_config,
         model=resolved.model or None,
         thinking_level="off",
+        credential_store=_credential_store(),
     )
     session_config = CodingSessionConfig(
         provider=provider,
@@ -511,18 +531,37 @@ class ChatSessions:
 
         cwd = _workspace(self._config)
         tools = _chat_tools(self._config, ref, cwd, taint)
-        session = await _build_session(
-            self._config,
-            resolved,
-            settings,
-            system=CHAT_SYSTEM_PROMPT,
-            tools=tools,
-            cwd=cwd,
-            storage=jsonl_session_storage(_session_file(key)),
-        )
+
+        async def build(session_path: Path) -> CodingSession:
+            return await _build_session(
+                self._config,
+                resolved,
+                settings,
+                system=CHAT_SYSTEM_PROMPT,
+                tools=tools,
+                cwd=cwd,
+                storage=jsonl_session_storage(session_path),
+            )
+
+        notes: list[str] = []
+        session_path = _session_file(key)
+        try:
+            session = await build(session_path)
+        except SessionJsonlError:
+            # A session file this Tau cannot parse — typically history written by
+            # the old TypeScript gateway — must not wedge the chat forever: set it
+            # aside (out of the *.jsonl glob) and start a fresh session instead.
+            archived = session_path.with_name(session_path.name + ".unreadable")
+            session_path.rename(archived)
+            fresh_path = _session_file(key, resume=False)
+            fresh_path.touch()  # exists now, so it is resumed after a restart
+            session = await build(fresh_path)
+            notes.append(f"Unreadable session history ({archived.name}) was set aside; started fresh.")
         # _build_session may set a fallback warning (built-in provider unavailable).
         if resolved.warning:
-            self._warnings[key] = resolved.warning
+            notes.append(resolved.warning)
+        if notes:
+            self._warnings[key] = " ".join(notes)
         # Memory is delivered as a custom (steering) message, never prepended to
         # the system prompt — updates mid-chat reach the next turn without a restart.
         snapshot = load_memory(memory_file_for_chat(ref))

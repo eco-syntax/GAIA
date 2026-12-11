@@ -1,9 +1,8 @@
 """Provider login and default-model setup used by ``install.sh``.
 
-GAIA delegates provider credentials and model preferences to Tau. This module
-writes the same files Tau's ``/login`` and ``/model`` commands use, so the
-installer can offer provider setup without making the user start the Tau TUI
-first.
+GAIA delegates provider credentials and model preferences to Tau, always using
+GAIA's own state under ``~/.gaia/agent``. ``install.sh`` owns this setup flow;
+standalone Tau writes to its separate ``~/.tau`` state instead.
 """
 
 from __future__ import annotations
@@ -11,6 +10,8 @@ from __future__ import annotations
 import getpass
 import sys
 import tomllib
+from typing import Literal
+from urllib.parse import urlsplit
 
 from tau_coding.credentials import FileCredentialStore, credentials_path
 from tau_coding.paths import TauPaths
@@ -21,6 +22,7 @@ from tau_coding.provider_catalog import (
     featured_provider_entries,
 )
 from tau_coding.provider_config import (
+    OpenAICompatibleProviderConfig,
     ProviderConfig,
     ProviderSettings,
     load_provider_settings,
@@ -83,6 +85,56 @@ def save_api_key(provider_name: str, api_key: str, *, paths: TauPaths | None = N
     return provider
 
 
+CUSTOM_PROVIDER = "custom"
+LOCAL_SETUP_EXIT = 10
+
+
+def save_custom_openai(
+    base_url: str,
+    model: str,
+    *,
+    api_key: str | None = None,
+    paths: TauPaths | None = None,
+) -> ProviderConfig:
+    """Persist one custom OpenAI-compatible server and its optional API key."""
+    url = base_url.strip().rstrip("/")
+    parts = urlsplit(url)
+    if parts.scheme not in {"http", "https"} or not parts.netloc:
+        raise ValueError("Enter an http:// or https:// base URL.")
+    if not url.endswith("/v1"):
+        url += "/v1"
+    model = model.strip()
+    if not model:
+        raise ValueError("A model id is required.")
+    key = (api_key or "").strip()
+    provider = OpenAICompatibleProviderConfig(
+        name=CUSTOM_PROVIDER,
+        base_url=url,
+        api_key_env="CUSTOM_OPENAI_API_KEY",
+        credential_name=CUSTOM_PROVIDER,
+        models=(model,),
+        default_model=model,
+        model_discovery=True,
+        require_api_key=bool(key),
+    )
+    resolved = paths or tau_paths()
+    store = FileCredentialStore(credentials_path(resolved))
+    if key:
+        store.set(CUSTOM_PROVIDER, key)
+    else:
+        store.delete(CUSTOM_PROVIDER)
+    upsert_saved_provider(provider, set_default=False, paths=resolved)
+    return provider
+
+
+def save_local_model(model: str) -> None:
+    """Use a checkpoint downloaded by install.sh's bundled llama.cpp router."""
+    model = model.strip()
+    if not model:
+        raise ValueError("A local model id is required.")
+    gaia_config.update_config_file(lambda raw: raw.__setitem__("model", {"provider": "llama.cpp", "id": model}))
+
+
 def save_default_model(
     provider_name: str,
     model: str,
@@ -97,9 +149,7 @@ def save_default_model(
     validate_provider_model(provider, model)
     updated = save_default_provider_model(provider_name=provider_name, model=model, paths=resolved)
     if write_gaia_config:
-        gaia_config.update_config_file(
-            lambda raw: raw.__setitem__("model", {"provider": provider_name, "id": model})
-        )
+        gaia_config.update_config_file(lambda raw: raw.__setitem__("model", {"provider": provider_name, "id": model}))
     return updated
 
 
@@ -121,15 +171,8 @@ def current_default_model() -> tuple[str, str] | None:
 
 
 def _ordered_providers() -> tuple[ProviderCatalogEntry, ...]:
-    """Return featured providers first, then the rest alphabetically."""
-    providers = api_key_providers()
-    featured = {entry.name for entry in featured_provider_entries(providers)}
-    first = [entry for entry in providers if entry.name in featured]
-    rest = sorted(
-        (entry for entry in providers if entry.name not in featured),
-        key=lambda entry: entry.display_name.casefold(),
-    )
-    return (*first, *rest)
+    """Return only cloud providers marked featured in Tau's catalog."""
+    return featured_provider_entries(api_key_providers())
 
 
 def _ask(prompt: str) -> str | None:
@@ -156,11 +199,13 @@ def _yes_no(prompt: str, *, default: bool) -> bool:
 def _select_provider(
     providers: tuple[ProviderCatalogEntry, ...],
     saved: set[str],
-) -> ProviderCatalogEntry | None:
+) -> ProviderCatalogEntry | Literal["custom", "local"] | None:
     print("\nProviders (API keys are stored in ~/.gaia/agent/credentials.json):")
     for index, provider_entry in enumerate(providers, start=1):
         marker = " (saved)" if provider_entry.name in saved else ""
         print(f"  {index:2}. {provider_entry.display_name} [{provider_entry.name}]{marker}")
+    print("   c. Custom OpenAI-compatible server")
+    print("   l. Download a local model with bundled llama.cpp")
     print("   0. Finish provider setup")
 
     by_number = {str(index): provider_entry for index, provider_entry in enumerate(providers, start=1)}
@@ -172,7 +217,12 @@ def _select_provider(
         value = answer.strip()
         if not value or value == "0":
             return None
-        selected = by_number.get(value) or by_name.get(value.casefold())
+        choice = value.casefold()
+        if choice in {"c", "custom"}:
+            return "custom"
+        if choice in {"l", "local", "llama.cpp"}:
+            return "local"
+        selected = by_number.get(value) or by_name.get(choice)
         if selected is not None:
             return selected
         print(f'No provider matches "{value}".')
@@ -196,6 +246,26 @@ def _select_model(entry: ProviderCatalogEntry, provider: ProviderConfig) -> str 
         print(f"Available models: {shown}{more}")
 
 
+def _configure_custom(paths: TauPaths) -> tuple[str, str] | None:
+    """Ask for and save a custom server, returning its provider/model choice."""
+    base_url = _ask("OpenAI-compatible base URL (for example http://127.0.0.1:8000/v1): ")
+    if base_url is None:
+        return None
+    model = _ask("Default model id: ")
+    if model is None:
+        return None
+    key = _ask_secret("API key (blank for a keyless server): ")
+    if key is None:
+        return None
+    try:
+        provider = save_custom_openai(base_url, model, api_key=key or None, paths=paths)
+    except ValueError as exc:
+        print(f"Could not save the custom server: {exc}")
+        return None
+    print(f"Saved custom OpenAI-compatible server as {CUSTOM_PROVIDER}/{provider.default_model}.")
+    return CUSTOM_PROVIDER, provider.default_model
+
+
 def run(*, paths: TauPaths | None = None) -> int:
     """Run the interactive provider login flow."""
     if not sys.stdin.isatty():
@@ -215,52 +285,60 @@ def run(*, paths: TauPaths | None = None) -> int:
     else:
         print("GAIA default model: not set")
 
-    if not _yes_no("Log in to a provider now?", default=not saved):
+    print("Use this installer for provider setup; standalone Tau /login writes to a separate ~/.tau state.")
+    if not _yes_no("Set up a provider or model now?", default=not saved):
         return 0
 
     while True:
-        entry = _select_provider(providers, saved)
-        if entry is None:
+        choice = _select_provider(providers, saved)
+        if choice is None:
             break
-
-        assert entry.credential_name is not None
-        existing = entry.name in saved
-        prompt = f"API key for {entry.display_name}"
-        prompt += " (blank keeps the saved key): " if existing else ": "
-        key = _ask_secret(prompt)
-        if key is None:
-            break
-        if key.strip():
-            try:
-                save_api_key(entry.name, key, paths=resolved)
-            except Exception as exc:  # noqa: BLE001 - report and keep installing
-                print(f"Could not save {entry.display_name}: {exc}")
+        if choice == "local":
+            return LOCAL_SETUP_EXIT
+        if choice == "custom":
+            selected = _configure_custom(resolved)
+            if selected is None:
                 continue
-            saved.add(entry.name)
-            print(f"Saved credentials for {entry.display_name}.")
-        elif not existing:
-            print("No key entered — skipping this provider.")
-            if not _yes_no("Log in to another provider?", default=False):
+            entry_name, model = selected
+        else:
+            entry = choice
+            assert entry.credential_name is not None
+            existing = entry.name in saved
+            prompt = f"API key for {entry.display_name}"
+            prompt += " (blank keeps the saved key): " if existing else ": "
+            key = _ask_secret(prompt)
+            if key is None:
                 break
-            continue
+            if key.strip():
+                try:
+                    save_api_key(entry.name, key, paths=resolved)
+                except Exception as exc:  # noqa: BLE001 - report and keep installing
+                    print(f"Could not save {entry.display_name}: {exc}")
+                    continue
+                saved.add(entry.name)
+                print(f"Saved credentials for {entry.display_name}.")
+            elif not existing:
+                print("No key entered — skipping this provider.")
+                continue
 
-        try:
-            provider = load_provider_settings(resolved).get_provider(entry.name)
-        except Exception as exc:  # noqa: BLE001 - credentials may be incomplete
-            print(f"Could not load {entry.display_name}: {exc}")
-            continue
-        model = _select_model(entry, provider)
-        if model is None:
-            break
-
-        if _yes_no(f"Use {entry.name}/{model} as GAIA's default model?", default=current is None):
             try:
-                save_default_model(entry.name, model, paths=resolved)
+                provider = load_provider_settings(resolved).get_provider(entry.name)
+            except Exception as exc:  # noqa: BLE001 - credentials may be incomplete
+                print(f"Could not load {entry.display_name}: {exc}")
+                continue
+            cloud_model = _select_model(entry, provider)
+            if cloud_model is None:
+                break
+            entry_name, model = entry.name, cloud_model
+
+        if _yes_no(f"Use {entry_name}/{model} as GAIA's default model?", default=current is None):
+            try:
+                save_default_model(entry_name, model, paths=resolved)
             except Exception as exc:  # noqa: BLE001 - report and keep installing
                 print(f"Could not save the default model: {exc}")
             else:
-                current = (entry.name, model)
-                print(f"GAIA default model: {entry.name}/{model}")
+                current = (entry_name, model)
+                print(f"GAIA default model: {entry_name}/{model}")
 
         if not _yes_no("Log in to another provider?", default=False):
             break

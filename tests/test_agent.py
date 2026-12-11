@@ -238,8 +238,8 @@ def test_model_providers_show_env_credential(tmp_path, monkeypatch) -> None:
     from tau_coding.provider_config import ProviderSettings
 
     _clear_provider_env(monkeypatch)
-    monkeypatch.setenv("OPENAI_API_KEY", "from-env")
-    settings = ProviderSettings(providers=(_catalog_provider("openai"),))
+    monkeypatch.setenv("GREENPT_API_KEY", "from-env")
+    settings = ProviderSettings(providers=(_catalog_provider("greenpt"),))
     assert agent._all_provider_names(Config(), settings, _tau_paths_for(tmp_path)) == [
-        "openai"
+        "greenpt"
     ]
