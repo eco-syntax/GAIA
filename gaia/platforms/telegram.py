@@ -13,9 +13,8 @@ from collections.abc import AsyncIterator
 import httpx
 
 from ..format import to_telegram_html
-from ..net import DEFAULT_TIMEOUT, HttpError, deepest_cause, error_code, read_limited, retry, sleep
+from ..net import DEFAULT_TIMEOUT, MAX_BODY_BYTES, HttpError, deepest_cause, error_code, read_limited, retry, sleep
 from ..platform import CallbackPress, ChatAttachment, ChatMessage, ChatRef, InlineButton, Platform
-from ..web import MAX_BODY_BYTES
 
 API = "https://api.telegram.org/bot"
 

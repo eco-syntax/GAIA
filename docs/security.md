@@ -14,7 +14,7 @@ commands, and talk to you over chat. The trust envelope is the OS account it
 runs as.
 
 The realistic attack is not a remote attacker breaking into the gateway — it is
-**prompt injection**: untrusted content (a web page, a chat message, a file)
+**prompt injection**: untrusted content (a Kiwix article, a fetched web page, a chat message, a file)
 tells the model to do something, and the model has tools that can act. The only
 thing that bounds what a successful injection can reach is the OS-level
 isolation *you* put around the process.
@@ -38,7 +38,9 @@ here as a heuristic, never a boundary.
 | **Destructive friction tier** | Even with bash open, high-blast-radius commands (`rm -r`, `sudo`, `mkfs`, `git push --force`, `curl\|sh`) are refused once and need `/bash force`. | Regex over the raw command string; obfuscation defeats it. Not a denylist. |
 | **Memory staging** | Memory writes that follow untrusted content are held until `/memory-approve`. | Not containment — it guards one durable failure (a poisoned memory that outlives the session). |
 | **Secret redaction** | Environment values with credential-like names are replaced in tool output. | Best-effort; trivially defeated. Noise reduction, not a control. |
-| **`fetchpage` origin guard** | `fetchpage` only fetches bare site origins, so a page cannot smuggle data out in a path, query, or fragment. | Does not stop other egress. |
+| **Kiwix URL confinement** | `kiwixsearch` contacts only the configured `kiwixUrl`; `kiwixread` only reads URLs under that server's `/content/` tree and refuses query strings, fragments, other hosts, and path traversal. | Does not sandbox `kiwix-serve` itself, and the agent still has shell access if bash is opened. |
+| **GreenPT web search (opt-in)** | `websearch` uses GreenPT's free endpoint only when a stored `greenpt`/`greenpt-us` credential or `GREENPT_API_KEY` exists. GAIA's requests go to `api.greenpt.ai`; results taint the session and are redacted. | GreenPT receives the query and may fetch public pages server-side for relevance. The content is untrusted, and this is still public-web egress. |
+| **Viro web fallback (opt-in)** | `webfetch` and the paid search fallback are added only when a stored `viro` credential or `VIRO_API_KEY` exists. `webfetch` rejects private, loopback, and internal targets before sending; GAIA's requests go to `api.viro.app`. Results taint the session and are redacted. | Viro search costs 1¢ and is used only after GreenPT is unavailable or empty. `webfetch` can carry data out in a public URL, the provider sees queries and URLs, and fetched content is not sandboxed. |
 
 ## External surfaces and authorization
 
@@ -46,13 +48,25 @@ here as a heuristic, never a boundary.
   **fail closed** when it is empty — an empty list never means "allow everyone".
   Telegram group chats additionally require the sender on
   `allowedTelegramUserIds`.
-- **Web tools** (`websearch`, `fetchpage`) are both the untrusted-content intake
-  *and* the network egress surface. Enabling them adds a prompt-injection path
-  and an exfiltration path. Disabling them — or replacing them with a local
-  knowledge source — removes more attack surface than any in-process control.
+- **Local knowledge tools** (`kiwixsearch`, `kiwixread`) contact only the
+  configured `kiwix-serve` instance. Kiwix content is still untrusted input, but
+  these tools provide no path to the public web.
+- **GreenPT web search** (`websearch`) is present only when a GreenPT API key is
+  configured. It sends queries to `api.greenpt.ai`, which may fetch public pages
+  server-side for relevance. GAIA itself does not fetch an arbitrary URL through
+  GreenPT.
+- **Viro fallback** (`webfetch`, plus `websearch` when GreenPT is absent or
+  unusable) is present only when a Viro API key is configured. It sends queries
+  and URLs to `api.viro.app`, which executes the provider's own
+  `web_search`/`web_fetch` server tools and refuses private, loopback, and
+  internal pages. `webfetch` is still a public-web URL fetch path: a crafted
+  public URL can carry data out. When both keys exist, paid Viro search is used
+  only after GreenPT fails or returns no results.
+- Without either key, GAIA ships no general web-search or web-fetch tool.
 - The gateway **does not listen on any port**. It only makes outbound
-  connections to your chat platforms, your model server, and (if enabled) the
-  web tools.
+  connections to your chat platforms, your model server, the configured Kiwix
+  server, `api.greenpt.ai` when GreenPT search is enabled, and `api.viro.app`
+  when the Viro fallback is enabled.
 
 ## Out of scope
 
@@ -62,10 +76,16 @@ here as a heuristic, never a boundary.
 
 ## Direction
 
-Because the largest remaining exposure is network egress and untrusted web
-content, the intended local-first direction is to replace `websearch`/`fetchpage`
-with an offline knowledge source (for example [Kiwix](https://www.kiwix.org/)),
-leaving the chat channels as the only external interface. That removes the
-injection and exfiltration surface instead of trying to filter it.
+Because the largest remaining exposure is network egress and untrusted
+content, GAIA's search is built local-first on an offline
+[Kiwix](https://www.kiwix.org/) library. `kiwixsearch` and `kiwixread` talk
+only to the operator-configured `kiwix-serve`. A GreenPT API key opts into free
+public-web search for questions the local library cannot answer; a Viro key
+adds `webfetch` and a 1¢ search fallback used only after GreenPT is unavailable
+or empty. Without either key, the web tools are not present at all. This keeps
+ordinary searches offline while letting operators deliberately opt into the
+public-web egress, provider costs, and the injection/exfiltration surface that
+any web fallback reintroduces.
 
-See also: README → **Isolation**.
+See also: README → **Isolation** and **Local knowledge (Kiwix) with opt-in web
+fallback**.

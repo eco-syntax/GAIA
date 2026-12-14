@@ -17,8 +17,8 @@ from tau_agent.messages import TextContent
 from tau_agent.tools import AgentTool, AgentToolResult
 
 from .config import state_dir
+from .net import MAX_BODY_BYTES
 from .platform import ChatAttachment, ChatRef
-from .web import MAX_BODY_BYTES
 
 TEXT_LIMIT = 20_000
 _TEXT_MIME_RE = re.compile(

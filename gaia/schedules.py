@@ -177,16 +177,21 @@ class Scheduler:
 
     async def _fire(self, sched: Schedule) -> None:
         from .agent import run_one_shot
-        from .web import web_tools
+        from .kiwix import kiwix_tools
+        from .webfallback import web_tools
 
         ref = schedule_chat_ref(sched)
         try:
             text = await run_one_shot(
                 self._config,
                 "You are completing a scheduled background task. Produce the requested output as concise "
-                "plain text suitable for a chat message.",
+                "plain text suitable for a chat message. Search the local Kiwix library first; if it has "
+                "no useful results and the websearch tool is available, use it as the fallback.",
                 sched.prompt,
-                custom_tools=web_tools(lambda: None),
+                custom_tools=[
+                    *kiwix_tools(self._config, lambda: None),
+                    *web_tools(self._config, lambda: None),
+                ],
                 chat_id=chat_key(ref),
             )
             await self._deliver(ref, text)

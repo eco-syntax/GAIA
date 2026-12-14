@@ -13,9 +13,8 @@ from collections.abc import AsyncIterator
 
 import httpx
 
-from ..net import DEFAULT_TIMEOUT, HttpError, read_limited, request_json, retry, sleep
+from ..net import DEFAULT_TIMEOUT, MAX_BODY_BYTES, HttpError, read_limited, request_json, retry, sleep
 from ..platform import ChatAttachment, ChatMessage, ChatRef, MessageQueue, Platform
-from ..web import MAX_BODY_BYTES
 
 API = "https://discord.com/api/v10"
 INTENTS = (1 << 9) | (1 << 12) | (1 << 15)

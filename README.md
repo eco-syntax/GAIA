@@ -20,12 +20,12 @@ Every token used is energy consumed. GAIA prioritizes:
 
 ### 1. Context Discipline (The Workflow)
 To prevent "context exhaustion" in local models, GAIA implements a three-stage workflow:
-- **`/plan` (Exploration)**: A read-only mode for browsing code, searching web, and discussing approach. The model's goal is to produce a decision-complete markdown plan.
+- **`/plan` (Exploration)**: A read-only mode for browsing code, searching the local Kiwix library (with the optional public-web fallback), and discussing approach. The model's goal is to produce a decision-complete markdown plan.
 - **`/act` (Implementation)**: A single-session implementation mode where the agent executes the plan. Invoking `/act` acts as a continuous approval for bash commands.
 - **`/delegate <file>` (Execution)**: The "frugal-context escape hatch." GAIA spawns a **fresh, headless session** seeded *only* with your plan. This ensures the implementation phase has maximum available context, unburdened by the long history of the planning conversation.
 
 ### 2. Security & Isolation
-GAIA treats every tool response (web, shell, files) as untrusted data.
+GAIA treats every tool response (Kiwix, shell, files) as untrusted data.
 - **No self-sandboxing**: the gateway runs with your user's privileges. Containment is your decision — see [Isolation](#-isolation-recommended--you-choose).
 - **The Bash Gate**: shell access is **deny-by-default** in the main chat. You open it with `/bash`. `/act` and `/delegate` pre-approve bash, because invoking them is your sign-off on a plan.
 - **Honest about what the controls are**: the bash gate and output redaction are friction and accident-prevention, not containment. The full picture is in [`docs/security.md`](docs/security.md).
@@ -113,11 +113,66 @@ Pick or switch the model any time in chat with `/model`, or set `[model]` in `~/
 
 ---
 
+### Local knowledge (Kiwix) with opt-in web fallback
+
+GAIA's search is local-first. It talks to a local
+[`kiwix-serve`](https://www.kiwix.org/) instance and has no general web tools
+by default.
+
+Download one or more ZIM files from the [Kiwix library](https://library.kiwix.org/), then serve them locally:
+
+```bash
+kiwix-serve --port=8090 /path/to/your/*.zim
+```
+
+Point GAIA at it in `~/.gaia/config.toml`:
+
+```toml
+kiwixUrl = "http://127.0.0.1:8090"
+# Optional: restrict searches to specific ZIM books.
+# kiwixBooks = ["wikipedia_en_all_maxi_2026-01"]
+# Optional: required when your library mixes languages.
+# Use the ISO 639-3 code from the ZIM metadata, for example "eng".
+# kiwixLanguage = "eng"
+```
+
+`KIWIX_URL` overrides `kiwixUrl`. If `kiwixBooks` and `kiwixLanguage` are both
+unset, GAIA searches all books in the library; Kiwix requires those books to
+share one language. Keep `kiwix-serve` bound to loopback or your private LAN.
+
+#### Optional public-web fallback (GreenPT free, then Viro)
+
+A **GreenPT API key** enables `websearch` through GreenPT's free
+[web-search endpoint](https://docs.greenpt.ai/websearch). A **Viro AI API key**
+adds `webfetch` (via Viro's free
+[`viro:web_fetch` server tool](https://console.viro.app/docs/tools)) and acts as
+the paid search fallback (`viro:web_search`, 1¢ per search). The agent is
+instructed to try Kiwix first and only fall back when the local library has no
+useful coverage or is unavailable.
+
+When both keys exist, `websearch` uses GreenPT first and calls Viro's paid
+search only if GreenPT fails or returns no results. With only a Viro key,
+`websearch` uses Viro directly; with only a GreenPT key, `websearch` is available
+but `webfetch` is not, though GreenPT may return relevance-filtered
+`relevant_content` for the top results. Install stores these keys under
+`greenpt` (or the regional `greenpt-us`)/`viro`; `GREENPT_API_KEY` and
+`VIRO_API_KEY` also work. Without either key, no web tool is added to the
+session.
+
+Either key is an explicit opt-in to public-web egress. GreenPT search is free;
+Viro search costs 1¢ (billed separately); Viro fetch is free, but fetched content
+adds input tokens. GreenPT's search pipeline may scrape public result pages
+server-side; Viro's fetch endpoint rejects private, loopback, and internal
+addresses. The Viro helper uses `viro/deepseek-v4-pro` by default; set
+`VIRO_WEB_MODEL` to use another model.
+
+---
+
 ## 🔒 Isolation (recommended — you choose)
 
 GAIA does not ship a container or a sandbox, because the right mechanism depends on your OS, your threat model, and how much you trust the content the agent reads. Treat the gateway like any other process that can run shell commands as you, and give it the isolation you would give a script you don't fully trust.
 
-The gateway needs: outbound access to your chat platforms, your model server, and (if you enable them) the web tools; read/write access to its workspace (default `~/gaia-workspace`) and its state directory (`~/.gaia`). It does **not** listen on any port.
+The gateway needs: outbound access to your chat platforms, your model server, the configured `kiwix-serve` instance, and — only when a GreenPT or Viro key is configured — `api.greenpt.ai` and/or `api.viro.app` for the web fallback; read/write access to its workspace (default `~/gaia-workspace`) and its state directory (`~/.gaia`). It does **not** listen on any port.
 
 ### Linux
 
@@ -144,7 +199,7 @@ You have the most options here:
 ### In all cases
 
 - Expose only the workspace and `~/.gaia` to the process.
-- Restrict egress where you can. The agent has no legitimate reason to reach anything except your chat platforms, your model server, and the web tools you enable.
+- Restrict egress where you can. The agent has no legitimate reason to reach anything except your chat platforms, your model server, the local Kiwix server, and (if you configure GreenPT/Viro keys) those providers' APIs for the web fallback. Without those keys, GAIA's search tools contact no public web host.
 - Remember the bash gate is friction, not a boundary. It slows the agent down; it does not contain it.
 
 ---
@@ -185,9 +240,9 @@ Model routing is owned by Tau. `/model` reads and writes `~/.gaia/config.toml` a
 
 GAIA is built on the **Tau** engine, which provides:
 - **Context-Aware Tooling**: GAIA's `read`, `edit`, and `write` handling keeps file access rooted at the workspace and treats every tool result as untrusted data.
-- **Frugal Web Tools**: `fetchpage` caps results to prevent context flooding and saves full text to disk.
-- **Memory Staging**: Memory updates from untrusted sources (web, command output) are staged for user approval via `/memory-approve`.
+- **Local Knowledge Tools**: `kiwixsearch` and `kiwixread` search a local `kiwix-serve` library, cap article text to prevent context flooding, and save longer articles to disk. A GreenPT key enables free `websearch`; a Viro AI key adds `webfetch` and a paid search fallback.
+- **Memory Staging**: Memory updates from untrusted sources (Kiwix, web pages, command output) are staged for user approval via `/memory-approve`.
 
-GAIA's Python package lives in `gaia/`; the gateway drives one Tau `CodingSession` per chat, with GAIA's own tool set (web, memory, gated bash, schedules, attachments, plan writing). It makes outbound connections only and binds no ports.
+GAIA's Python package lives in `gaia/`; the gateway drives one Tau `CodingSession` per chat, with GAIA's own tool set (local Kiwix, optional GreenPT/Viro web fallback, memory, gated bash, schedules, attachments, plan writing). It makes outbound connections only and binds no ports.
 
 See [`docs/security.md`](docs/security.md) for the threat model and what each in-process control does and does not do.

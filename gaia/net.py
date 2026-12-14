@@ -39,6 +39,7 @@ RETRYABLE_CODES = {
 }
 
 DEFAULT_TIMEOUT = httpx.Timeout(60.0, connect=30.0)
+MAX_BODY_BYTES = 512 * 1024
 
 
 class HttpError(Exception):
@@ -214,6 +215,7 @@ async def read_limited(response: httpx.Response, max_bytes: int) -> tuple[bytes,
 
 __all__ = [
     "RETRYABLE_CODES",
+    "MAX_BODY_BYTES",
     "HttpError",
     "deepest_cause",
     "error_code",

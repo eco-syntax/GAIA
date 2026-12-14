@@ -77,6 +77,9 @@ class Config:
     whisperModel: str | None = None
     allowedCommands: list[str] = field(default_factory=list)
     workspace: str | None = None
+    kiwixUrl: str | None = None
+    kiwixBooks: list[str] = field(default_factory=list)
+    kiwixLanguage: str | None = None
 
 
 def _raw_from_file() -> dict:
@@ -196,6 +199,9 @@ def load_config() -> Config:
         whisperModel=raw.get("whisperModel"),
         allowedCommands=list(raw.get("allowedCommands") or []),
         workspace=raw.get("workspace"),
+        kiwixUrl=raw.get("kiwixUrl"),
+        kiwixBooks=[str(x) for x in (raw.get("kiwixBooks") or [])],
+        kiwixLanguage=raw.get("kiwixLanguage"),
     )
 
 

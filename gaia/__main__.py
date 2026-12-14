@@ -35,7 +35,15 @@ from .security import bash_gate
 from .stt import stt_available, transcribe
 from .tts import synthesize, tts_available
 
-TOOL_ICONS = {"websearch": "🔍", "fetchpage": "🌐", "bash": "⚙️", "read": "📄", "schedule": "🔁"}
+TOOL_ICONS = {
+    "kiwixsearch": "📚",
+    "kiwixread": "📖",
+    "websearch": "🌐",
+    "webfetch": "🔗",
+    "bash": "⚙️",
+    "read": "📄",
+    "schedule": "🔁",
+}
 MODELS_PER_PAGE = 10
 STALL_ERROR = re.compile(r"stalled|no data received|timed?.?out|timeout|connection.?(lost|reset|closed)", re.IGNORECASE)
 

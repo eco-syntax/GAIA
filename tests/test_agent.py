@@ -32,8 +32,8 @@ async def test_gaia_tools_run_in_tau_session(tmp_path, monkeypatch) -> None:
     tools = agent._chat_tools(config_obj, ref, tmp_path, lambda: tainted.__setitem__("v", True))
     names = {tool.name for tool in tools}
     assert {
-        "websearch",
-        "fetchpage",
+        "kiwixsearch",
+        "kiwixread",
         "read",
         "memory",
         "recall",

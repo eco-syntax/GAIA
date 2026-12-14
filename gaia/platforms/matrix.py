@@ -13,9 +13,8 @@ from urllib.parse import quote
 
 import httpx
 
-from ..net import DEFAULT_TIMEOUT, HttpError, read_limited, request_json, retry, sleep
+from ..net import DEFAULT_TIMEOUT, MAX_BODY_BYTES, HttpError, read_limited, request_json, retry, sleep
 from ..platform import ChatAttachment, ChatMessage, ChatRef, Platform
-from ..web import MAX_BODY_BYTES
 
 _FILE_MSGTYPES = {"m.file", "m.image", "m.video", "m.audio"}
 

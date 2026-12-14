@@ -1,11 +1,10 @@
-"""Ported from the original TypeScript self-check: the bounded response reader."""
+"""Bounded HTTP response-reader tests."""
 
 from __future__ import annotations
 
 import httpx
 import pytest
-from gaia.net import HttpError, read_limited
-from gaia.web import MAX_BODY_BYTES
+from gaia.net import MAX_BODY_BYTES, HttpError, read_limited
 
 
 async def test_content_length_over_cap_is_rejected() -> None:
